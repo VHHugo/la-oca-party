@@ -169,6 +169,7 @@ async function run() {
     if (socket) socket.disconnect();
     serverProc.kill();
   }
+  process.exit(0);
 }
 
 run().catch((err) => {

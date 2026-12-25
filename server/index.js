@@ -62,6 +62,7 @@ io.on('connection', (socket) => {
 
   safeHandle('room:create', (payload) => rooms.createRoom(socket, payload));
   safeHandle('room:join', (payload) => rooms.joinRoom(socket, payload));
+  safeHandle('room:rejoin', (payload) => rooms.rejoinRoom(socket, payload));
   safeHandle('room:updateConfig', (payload) => rooms.updateConfig(socket, payload));
   safeHandle('room:selectCharacter', (payload) => rooms.selectCharacter(socket, payload));
   safeHandle('room:addBot', () => rooms.addBot(socket));

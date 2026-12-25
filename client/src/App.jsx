@@ -24,6 +24,13 @@ export default function App() {
   });
 
   const animTimersRef = useRef([]);
+  const rollingRef = useRef(false);
+  const sessionRef = useRef({ code: null, playerId: null });
+
+  const setRollingSafe = (val) => {
+    rollingRef.current = val;
+    setRolling(val);
+  };
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -42,14 +49,24 @@ export default function App() {
   useEffect(() => {
     const onConnect = () => {
       setConnected(true);
-      setLocalPlayerId(socket.id);
+      const { code, playerId } = sessionRef.current;
+      if (code && playerId && socket.id !== playerId) {
+        socket.emit('room:rejoin', { code, previousPlayerId: playerId }, (res) => {
+          if (res?.ok && res.playerId) {
+            sessionRef.current = { code: res.code, playerId: res.playerId };
+            setLocalPlayerId(res.playerId);
+          }
+        });
+      } else {
+        setLocalPlayerId(socket.id);
+      }
     };
     const onDisconnect = () => setConnected(false);
 
     const onRoomState = (nextRoom) => {
       setRoom(nextRoom);
-      // Sync display positions when not animating
-      if (animTimersRef.current.length === 0) {
+      // Sync display positions whenever not actively stepping
+      if (!rollingRef.current) {
         const map = {};
         for (const p of nextRoom.players) {
           map[p.id] = p.position;
@@ -60,32 +77,15 @@ export default function App() {
 
     const onRolled = ({ roll, resolution }) => {
       clearAnimTimers();
-      setRolling(true);
+      setRollingSafe(true);
       sound.playDiceRoll();
 
       const steps = resolution.steps || [];
       const playerId = roll.playerId;
 
-      if (steps.length === 0) {
-        const t = setTimeout(() => {
-          setRolling(false);
-          clearAnimTimers();
-        }, 600);
-        animTimersRef.current.push(t);
-        return;
-      }
-
-      steps.forEach((sq, i) => {
-        const t = setTimeout(() => {
-          setDisplayPositions((prev) => ({ ...prev, [playerId]: sq }));
-          sound.playStep();
-        }, 320 + i * 130);
-        animTimersRef.current.push(t);
-      });
-
-      const endDelay = 360 + steps.length * 130;
-      const doneTimer = setTimeout(() => {
-        setRolling(false);
+      const finishAnim = () => {
+        clearAnimTimers();
+        setRollingSafe(false);
         // Play thematic sound for final event
         const types = (resolution.events || []).map((e) => e.type);
         if (types.includes('win')) sound.playWinFanfare();
@@ -94,23 +94,44 @@ export default function App() {
         else if (types.includes('oca')) sound.playOca();
         else if (types.includes('puente') || types.includes('dados')) sound.playBridge();
         else if (types.includes('swap')) sound.playSwap();
-        else if (types.includes('posada') || types.includes('pozo') || types.includes('carcel') || types.includes('laberinto')) {
+        else if (
+          types.includes('posada') ||
+          types.includes('pozo') ||
+          types.includes('carcel') ||
+          types.includes('laberinto')
+        ) {
           sound.playBadSquare();
         }
 
-        // Apply swaps to displayed positions
-        if (resolution.swaps && resolution.swaps.length > 0) {
-          setDisplayPositions((prev) => {
-            const copy = { ...prev, [playerId]: resolution.finalPosition };
+        // Always sync final active position + any swap target
+        setDisplayPositions((prev) => {
+          const copy = { ...prev, [playerId]: resolution.finalPosition };
+          if (resolution.swaps && resolution.swaps.length > 0) {
             for (const sw of resolution.swaps) {
               copy[sw.occupantId] = sw.occupantTo;
             }
-            return copy;
-          });
-        }
-        clearAnimTimers();
-      }, endDelay);
-      animTimersRef.current.push(doneTimer);
+          }
+          return copy;
+        });
+      };
+
+      if (steps.length === 0) {
+        animTimersRef.current.push(setTimeout(finishAnim, 550));
+        return;
+      }
+
+      steps.forEach((sq, i) => {
+        const t = setTimeout(() => {
+          setDisplayPositions((prev) => ({ ...prev, [playerId]: sq }));
+          sound.playStep();
+        }, 280 + i * 125);
+        animTimersRef.current.push(t);
+      });
+
+      const endDelay = Math.min(2800, 340 + steps.length * 125);
+      animTimersRef.current.push(setTimeout(finishAnim, endDelay));
+      // Hard safety fallback so rollingRef can never stay stuck true
+      animTimersRef.current.push(setTimeout(() => setRollingSafe(false), 3200));
     };
 
     const onGameEvent = (ev) => {
@@ -152,20 +173,27 @@ export default function App() {
 
   const handleCreateRoom = async (nickname) => {
     const res = await emitAck('room:create', { nickname });
-    if (res?.ok && res.playerId) setLocalPlayerId(res.playerId);
+    if (res?.ok && res.playerId) {
+      sessionRef.current = { code: res.code, playerId: res.playerId };
+      setLocalPlayerId(res.playerId);
+    }
     return res;
   };
   const handleJoinRoom = async (code, nickname) => {
     const res = await emitAck('room:join', { code, nickname });
-    if (res?.ok && res.playerId) setLocalPlayerId(res.playerId);
+    if (res?.ok && res.playerId) {
+      sessionRef.current = { code: res.code, playerId: res.playerId };
+      setLocalPlayerId(res.playerId);
+    }
     return res;
   };
   const handleLeave = () => {
     clearAnimTimers();
+    sessionRef.current = { code: null, playerId: null };
     socket.emit('room:leave');
     setRoom(null);
     setDisplayPositions({});
-    setRolling(false);
+    setRollingSafe(false);
   };
 
   const handleMinigameProgress = useCallback((score) => {

@@ -18,6 +18,11 @@ import {
 import { MinigameManager } from './minigameManager.js';
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+const FAST_TEST = process.env.FAST_TEST === '1';
+
+function scaledMs(normalMs, fastMs = 45) {
+  return FAST_TEST ? fastMs : normalMs;
+}
 
 function generateCode(existing) {
   let code = '';
@@ -88,6 +93,9 @@ export class RoomManager {
       minigameManager: null,
       botTimer: null,
       turnTimer: null,
+      watchdogTimer: null,
+      turnStartedAt: 0,
+      busyStartedAt: 0,
       auxTimers: [],
     };
 
@@ -134,6 +142,43 @@ export class RoomManager {
     socket.join(cleanCode);
     this.emitRoomState(room);
     return { ok: true, code: cleanCode, playerId: player.id };
+  }
+
+  rejoinRoom(socket, { code, previousPlayerId }) {
+    const cleanCode = (code || '').trim().toUpperCase();
+    const room = this.rooms.get(cleanCode);
+    if (!room) return { ok: false, error: 'La sala ya no existe.' };
+
+    const target = room.players.find((p) => p.id === previousPlayerId);
+    if (!target) return { ok: false, error: 'Tu lugar ya no está disponible.' };
+
+    const oldId = target.id;
+    target.id = socket.id;
+    target.socketId = socket.id;
+    target.connected = true;
+    target.isBot = false;
+    target.name = target.name.replace(/\s*\(IA\)$/i, '').trim() || target.name;
+
+    if (room.hostId === oldId) {
+      room.hostId = socket.id;
+    }
+    if (room.winnerId === oldId) {
+      room.winnerId = socket.id;
+    }
+    if (room.turnOrder?.rolls && room.turnOrder.rolls[oldId] !== undefined) {
+      room.turnOrder.rolls[socket.id] = room.turnOrder.rolls[oldId];
+      delete room.turnOrder.rolls[oldId];
+    }
+    if (Array.isArray(room.turnOrder?.resolvedOrder)) {
+      for (const entry of room.turnOrder.resolvedOrder) {
+        if (entry.playerId === oldId) entry.playerId = socket.id;
+      }
+    }
+
+    this.socketToRoom.set(socket.id, cleanCode);
+    socket.join(cleanCode);
+    this.emitRoomState(room);
+    return { ok: true, code: cleanCode, playerId: socket.id };
   }
 
   getRoomForSocket(socket) {
@@ -281,9 +326,13 @@ export class RoomManager {
     for (const p of room.players) {
       if (p.isBot && room.turnOrder.rolls[p.id] === undefined) {
         delayIdx += 1;
-        const delay = 450 + delayIdx * 360;
+        const delay = scaledMs(450 + delayIdx * 360, 20 + delayIdx * 20);
         const t = setTimeout(() => {
-          this.recordTurnOrderRoll(room, p.id);
+          try {
+            this.recordTurnOrderRoll(room, p.id);
+          } catch (err) {
+            console.error('[turnOrder:bot]', err);
+          }
         }, delay);
         room.auxTimers.push(t);
       }
@@ -343,18 +392,26 @@ export class RoomManager {
       this.emitRoomState(room);
 
       const t = setTimeout(() => {
-        if (room.phase !== 'turn_order') return;
-        room.phase = 'playing';
-        room.round = 1;
-        room.turnIndex = 0;
-        room.busy = false;
-        room.lastEvent = {
-          type: 'start',
-          message: `¡Comienza la partida en modo ${room.mode === 'party' ? 'Party' : 'Clásico'}! Turno de ${room.players[0].name}.`,
-        };
-        this.emitRoomState(room);
-        this.prepareCurrentTurn(room);
-      }, 2200);
+        try {
+          if (room.phase !== 'turn_order') return;
+          room.phase = 'playing';
+          room.round = 1;
+          room.turnIndex = 0;
+          room.busy = false;
+          room.busyStartedAt = 0;
+          room.turnStartedAt = Date.now();
+          room.lastEvent = {
+            type: 'start',
+            message: `¡Comienza la partida en modo ${room.mode === 'party' ? 'Party' : 'Clásico'}! Turno de ${room.players[0].name}.`,
+          };
+          this.startWatchdog(room);
+          this.emitRoomState(room);
+          this.prepareCurrentTurn(room);
+        } catch (err) {
+          console.error('[turnOrder:startPlaying]', err);
+          room.busy = false;
+        }
+      }, scaledMs(2200, 80));
       room.auxTimers.push(t);
     }
 
@@ -368,6 +425,7 @@ export class RoomManager {
       room.minigameManager.clearTimers();
       room.minigameManager = null;
     }
+    this.stopWatchdog(room);
     this.clearRoomTimers(room);
     room.phase = 'lobby';
     room.round = 1;
@@ -408,6 +466,48 @@ export class RoomManager {
     }
   }
 
+  startWatchdog(room) {
+    this.stopWatchdog(room);
+    const intervalMs = scaledMs(1000, 120);
+    const botMaxWaitMs = scaledMs(4000, 500);
+    const busyMaxWaitMs = scaledMs(4500, 800);
+
+    room.watchdogTimer = setInterval(() => {
+      try {
+        if (room.phase !== 'playing') return;
+        const now = Date.now();
+        const active = this.getActivePlayer(room);
+        if (!active) return;
+
+        // Recover if an animation/roll timer somehow left busy stuck
+        if (room.busy && room.busyStartedAt > 0 && now - room.busyStartedAt > busyMaxWaitMs) {
+          console.warn(`[watchdog:${room.code}] room.busy stuck > ${busyMaxWaitMs}ms, forzando avance`);
+          this.clearRoomTimers(room);
+          room.busy = false;
+          room.busyStartedAt = 0;
+          this.advanceTurn(room, false);
+          return;
+        }
+
+        // Force bot roll if a bot turn stalled for >= 4s
+        if (!room.busy && active.isBot && room.turnStartedAt > 0 && now - room.turnStartedAt >= botMaxWaitMs) {
+          console.warn(`[watchdog:${room.code}] bot ${active.name} atascado > ${botMaxWaitMs}ms, forzando tirada`);
+          this.executeBotTurn(room, active);
+        }
+      } catch (err) {
+        console.error(`[watchdog:${room.code}]`, err);
+        room.busy = false;
+      }
+    }, intervalMs);
+  }
+
+  stopWatchdog(room) {
+    if (room?.watchdogTimer) {
+      clearInterval(room.watchdogTimer);
+      room.watchdogTimer = null;
+    }
+  }
+
   getActivePlayer(room) {
     return room.players[room.turnIndex] || null;
   }
@@ -415,12 +515,17 @@ export class RoomManager {
   prepareCurrentTurn(room) {
     if (room.phase !== 'playing') return;
     this.clearRoomTimers(room);
+    room.busy = false;
+    room.busyStartedAt = 0;
+    room.turnStartedAt = Date.now();
+
     const active = this.getActivePlayer(room);
     if (!active) return;
 
     const penalty = checkTurnPenalty(active);
     if (penalty && penalty.skipped) {
       room.busy = true;
+      room.busyStartedAt = Date.now();
       room.lastEvent = {
         type: penalty.type,
         playerId: active.id,
@@ -428,9 +533,16 @@ export class RoomManager {
       };
       this.emitRoomState(room);
       room.turnTimer = setTimeout(() => {
-        room.busy = false;
-        this.advanceTurn(room, false);
-      }, 1500);
+        try {
+          room.busy = false;
+          room.busyStartedAt = 0;
+          this.advanceTurn(room, false);
+        } catch (err) {
+          console.error('[penalty:advance]', err);
+          room.busy = false;
+          room.busyStartedAt = 0;
+        }
+      }, scaledMs(1500, 40));
       return;
     } else if (penalty && !penalty.skipped) {
       room.lastEvent = {
@@ -443,8 +555,17 @@ export class RoomManager {
 
     if (active.isBot) {
       room.botTimer = setTimeout(() => {
-        this.executeBotTurn(room, active);
-      }, 1150);
+        try {
+          this.executeBotTurn(room, active);
+        } catch (err) {
+          console.error('[bot:turn]', err);
+          room.busy = false;
+          room.busyStartedAt = 0;
+          if (room.phase === 'playing') {
+            this.performRoll(room, active, { diceType: 'normal' });
+          }
+        }
+      }, scaledMs(1150, 35));
     }
   }
 
@@ -483,8 +604,14 @@ export class RoomManager {
         this.emitRoomState(room);
       }
       room.botTimer = setTimeout(() => {
-        this.performRoll(room, bot, { diceType: plan.diceType });
-      }, 950);
+        try {
+          this.performRoll(room, bot, { diceType: plan.diceType });
+        } catch (err) {
+          console.error('[bot:afterTrampa]', err);
+          room.busy = false;
+          room.busyStartedAt = 0;
+        }
+      }, scaledMs(950, 35));
       return;
     }
 
@@ -604,6 +731,7 @@ export class RoomManager {
 
   performRoll(room, player, options) {
     room.busy = true;
+    room.busyStartedAt = Date.now();
     const roll = rollDice(player, room.mode, options);
     const resolution = resolveMove(room.players, player.id, roll.total, room.mode);
 
@@ -622,19 +750,32 @@ export class RoomManager {
     this.emitRoomState(room);
 
     // Wait for client animation proportional to steps
-    const animMs = Math.min(2800, 950 + resolution.steps.length * 140);
+    const animMs = scaledMs(
+      Math.min(2800, 950 + resolution.steps.length * 140),
+      25
+    );
     room.turnTimer = setTimeout(() => {
-      if (resolution.winnerId) {
-        room.phase = 'finished';
-        room.winnerId = resolution.winnerId;
-        room.medals = computeMedals(room.players);
-        room.busy = false;
-        this.emitRoomState(room);
-        return;
-      }
+      try {
+        if (resolution.winnerId) {
+          room.phase = 'finished';
+          room.winnerId = resolution.winnerId;
+          room.medals = computeMedals(room.players);
+          room.busy = false;
+          room.busyStartedAt = 0;
+          this.stopWatchdog(room);
+          this.emitRoomState(room);
+          return;
+        }
 
-      room.busy = false;
-      this.advanceTurn(room, resolution.extraTurn);
+        room.busy = false;
+        room.busyStartedAt = 0;
+        this.advanceTurn(room, resolution.extraTurn);
+      } catch (err) {
+        console.error('[performRoll:afterAnim]', err);
+        room.busy = false;
+        room.busyStartedAt = 0;
+        this.advanceTurn(room, false);
+      }
     }, animMs);
   }
 
@@ -724,6 +865,7 @@ export class RoomManager {
 
     const humansLeft = room.players.filter((p) => !p.isBot && p.connected);
     if (humansLeft.length === 0) {
+      this.stopWatchdog(room);
       this.clearRoomTimers(room);
       if (room.minigameManager) room.minigameManager.clearTimers();
       this.rooms.delete(code);

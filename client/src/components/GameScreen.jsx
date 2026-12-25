@@ -319,7 +319,7 @@ export function GameScreen({
           >
             {isMyTurn
               ? '¡TIRAR DADO!'
-              : rolling
+              : rolling || (room.activePlayerId === localPlayerId && room.busy)
                 ? 'MOVIENDO…'
                 : `TURNO: ${activePlayer?.name?.split(' ')[0] || '…'}`}
           </button>
