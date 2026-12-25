@@ -1,0 +1,671 @@
+import {
+  BOT_NAMES,
+  CHARACTERS,
+  ITEM_SHOP_COST,
+  MAX_ITEMS,
+} from './constants.js';
+import {
+  applyTrampa,
+  checkTurnPenalty,
+  chooseBotTurnAction,
+  computeMedals,
+  createPlayerStats,
+  grantRandomItem,
+  resolveMove,
+  rollDice,
+} from './gameEngine.js';
+import { MinigameManager } from './minigameManager.js';
+
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+function generateCode(existing) {
+  let code = '';
+  do {
+    code = '';
+    for (let i = 0; i < 4; i++) {
+      code += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
+    }
+  } while (existing.has(code));
+  return code;
+}
+
+function getAvailableCharacterId(room) {
+  const taken = new Set(room.players.map((p) => p.characterId).filter(Boolean));
+  const free = CHARACTERS.find((c) => !taken.has(c.id));
+  return free ? free.id : null;
+}
+
+export class RoomManager {
+  constructor(io) {
+    this.io = io;
+    this.rooms = new Map();
+    this.socketToRoom = new Map();
+  }
+
+  getRoomCount() {
+    return this.rooms.size;
+  }
+
+  createRoom(socket, { nickname }) {
+    this.leaveCurrentRoom(socket);
+    const code = generateCode(this.rooms);
+    const cleanName = (nickname || 'Jugador 1').trim().slice(0, 14) || 'Jugador 1';
+
+    const hostPlayer = {
+      id: socket.id,
+      socketId: socket.id,
+      name: cleanName,
+      isBot: false,
+      connected: true,
+      characterId: CHARACTERS[0].id,
+      position: 1,
+      coins: 0,
+      items: [],
+      skipTurns: 0,
+      trappedInWell: false,
+      wellTurnsLeft: 0,
+      jailTurnsLeft: 0,
+      stats: createPlayerStats(),
+    };
+
+    const room = {
+      code,
+      hostId: hostPlayer.id,
+      mode: 'party', // 'classic' | 'party'
+      maxPlayers: 4,
+      phase: 'lobby', // 'lobby' | 'playing' | 'minigame' | 'finished'
+      round: 1,
+      turnIndex: 0,
+      players: [hostPlayer],
+      busy: false,
+      lastRoll: null,
+      lastEvent: null,
+      winnerId: null,
+      medals: null,
+      lastMinigameId: null,
+      minigameManager: null,
+      botTimer: null,
+      turnTimer: null,
+    };
+
+    this.rooms.set(code, room);
+    this.socketToRoom.set(socket.id, code);
+    socket.join(code);
+    this.emitRoomState(room);
+    return { ok: true, code, playerId: hostPlayer.id };
+  }
+
+  joinRoom(socket, { code, nickname }) {
+    const cleanCode = (code || '').trim().toUpperCase();
+    const room = this.rooms.get(cleanCode);
+    if (!room) return { ok: false, error: 'Sala no encontrada.' };
+    if (room.phase !== 'lobby') return { ok: false, error: 'La partida ya comenzó.' };
+    if (room.players.length >= room.maxPlayers) {
+      return { ok: false, error: 'La sala está llena.' };
+    }
+
+    this.leaveCurrentRoom(socket);
+    const cleanName =
+      (nickname || `Jugador ${room.players.length + 1}`).trim().slice(0, 14) ||
+      `Jugador ${room.players.length + 1}`;
+
+    const player = {
+      id: socket.id,
+      socketId: socket.id,
+      name: cleanName,
+      isBot: false,
+      connected: true,
+      characterId: getAvailableCharacterId(room),
+      position: 1,
+      coins: 0,
+      items: [],
+      skipTurns: 0,
+      trappedInWell: false,
+      wellTurnsLeft: 0,
+      jailTurnsLeft: 0,
+      stats: createPlayerStats(),
+    };
+
+    room.players.push(player);
+    this.socketToRoom.set(socket.id, cleanCode);
+    socket.join(cleanCode);
+    this.emitRoomState(room);
+    return { ok: true, code: cleanCode, playerId: player.id };
+  }
+
+  getRoomForSocket(socket) {
+    const code = this.socketToRoom.get(socket.id);
+    if (!code) return null;
+    return this.rooms.get(code) || null;
+  }
+
+  updateConfig(socket, { mode, maxPlayers }) {
+    const room = this.getRoomForSocket(socket);
+    if (!room || room.phase !== 'lobby') return { ok: false, error: 'No permitido.' };
+    if (room.hostId !== socket.id) return { ok: false, error: 'Solo el anfitrión puede configurar.' };
+
+    if (mode === 'classic' || mode === 'party') {
+      room.mode = mode;
+    }
+    if (typeof maxPlayers === 'number') {
+      const clamped = Math.max(2, Math.min(4, Math.floor(maxPlayers)));
+      if (clamped >= room.players.length) {
+        room.maxPlayers = clamped;
+      }
+    }
+    this.emitRoomState(room);
+    return { ok: true };
+  }
+
+  selectCharacter(socket, { characterId }) {
+    const room = this.getRoomForSocket(socket);
+    if (!room || room.phase !== 'lobby') return { ok: false, error: 'No permitido.' };
+    const player = room.players.find((p) => p.id === socket.id);
+    if (!player) return { ok: false, error: 'Jugador no encontrado.' };
+    if (!CHARACTERS.some((c) => c.id === characterId)) {
+      return { ok: false, error: 'Personaje inválido.' };
+    }
+
+    const takenByOther = room.players.some(
+      (p) => p.id !== player.id && p.characterId === characterId
+    );
+    if (takenByOther) {
+      return { ok: false, error: 'Ese personaje ya está ocupado.' };
+    }
+
+    player.characterId = characterId;
+    this.emitRoomState(room);
+    return { ok: true };
+  }
+
+  addBot(socket) {
+    const room = this.getRoomForSocket(socket);
+    if (!room || room.phase !== 'lobby') return { ok: false, error: 'No permitido.' };
+    if (room.hostId !== socket.id) return { ok: false, error: 'Solo el anfitrión puede agregar bots.' };
+    if (room.players.length >= room.maxPlayers) {
+      return { ok: false, error: 'La sala está llena.' };
+    }
+
+    const usedNames = new Set(room.players.map((p) => p.name));
+    const botName = BOT_NAMES.find((n) => !usedNames.has(n)) || `Bot ${room.players.length}`;
+    const charId = getAvailableCharacterId(room);
+    if (!charId) return { ok: false, error: 'No hay personajes disponibles.' };
+
+    room.players.push({
+      id: `bot-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      socketId: null,
+      name: `${botName} (IA)`,
+      isBot: true,
+      connected: true,
+      characterId: charId,
+      position: 1,
+      coins: 0,
+      items: [],
+      skipTurns: 0,
+      trappedInWell: false,
+      wellTurnsLeft: 0,
+      jailTurnsLeft: 0,
+      stats: createPlayerStats(),
+    });
+
+    this.emitRoomState(room);
+    return { ok: true };
+  }
+
+  removeBot(socket, { botId }) {
+    const room = this.getRoomForSocket(socket);
+    if (!room || room.phase !== 'lobby') return { ok: false, error: 'No permitido.' };
+    if (room.hostId !== socket.id) return { ok: false, error: 'Solo el anfitrión puede quitar bots.' };
+
+    const idx = room.players.findIndex((p) => p.id === botId && p.isBot);
+    if (idx === -1) return { ok: false, error: 'Bot no encontrado.' };
+    room.players.splice(idx, 1);
+    this.emitRoomState(room);
+    return { ok: true };
+  }
+
+  startGame(socket) {
+    const room = this.getRoomForSocket(socket);
+    if (!room || room.phase !== 'lobby') return { ok: false, error: 'No se puede iniciar.' };
+    if (room.hostId !== socket.id) return { ok: false, error: 'Solo el anfitrión puede iniciar.' };
+    if (room.players.length < 2) {
+      return { ok: false, error: 'Necesitas al menos 2 jugadores (o agrega un Bot).' };
+    }
+
+    // Ensure every player has a unique character
+    for (const p of room.players) {
+      if (!p.characterId) {
+        p.characterId = getAvailableCharacterId(room);
+      }
+      p.position = 1;
+      p.coins = room.mode === 'party' ? 4 : 0;
+      p.items = [];
+      p.skipTurns = 0;
+      p.trappedInWell = false;
+      p.wellTurnsLeft = 0;
+      p.jailTurnsLeft = 0;
+      p.stats = createPlayerStats();
+    }
+
+    room.phase = 'playing';
+    room.round = 1;
+    room.turnIndex = 0;
+    room.busy = false;
+    room.winnerId = null;
+    room.medals = null;
+    room.lastRoll = null;
+    room.lastEvent = {
+      type: 'start',
+      message: `¡Comienza la partida en modo ${room.mode === 'party' ? 'Party' : 'Clásico'}! Turno de ${room.players[0].name}.`,
+    };
+    this.emitRoomState(room);
+    this.prepareCurrentTurn(room);
+    return { ok: true };
+  }
+
+  playAgain(socket) {
+    const room = this.getRoomForSocket(socket);
+    if (!room) return { ok: false, error: 'Sala no encontrada.' };
+    if (room.minigameManager) {
+      room.minigameManager.clearTimers();
+      room.minigameManager = null;
+    }
+    this.clearRoomTimers(room);
+    room.phase = 'lobby';
+    room.round = 1;
+    room.turnIndex = 0;
+    room.busy = false;
+    room.winnerId = null;
+    room.medals = null;
+    room.lastRoll = null;
+    room.lastEvent = null;
+    for (const p of room.players) {
+      p.position = 1;
+      p.coins = 0;
+      p.items = [];
+      p.skipTurns = 0;
+      p.trappedInWell = false;
+      p.wellTurnsLeft = 0;
+      p.jailTurnsLeft = 0;
+      p.stats = createPlayerStats();
+    }
+    this.emitRoomState(room);
+    return { ok: true };
+  }
+
+  clearRoomTimers(room) {
+    if (room.botTimer) {
+      clearTimeout(room.botTimer);
+      room.botTimer = null;
+    }
+    if (room.turnTimer) {
+      clearTimeout(room.turnTimer);
+      room.turnTimer = null;
+    }
+  }
+
+  getActivePlayer(room) {
+    return room.players[room.turnIndex] || null;
+  }
+
+  prepareCurrentTurn(room) {
+    if (room.phase !== 'playing') return;
+    this.clearRoomTimers();
+    const active = this.getActivePlayer(room);
+    if (!active) return;
+
+    const penalty = checkTurnPenalty(active);
+    if (penalty && penalty.skipped) {
+      room.busy = true;
+      room.lastEvent = {
+        type: penalty.type,
+        playerId: active.id,
+        message: penalty.message,
+      };
+      this.emitRoomState(room);
+      room.turnTimer = setTimeout(() => {
+        room.busy = false;
+        this.advanceTurn(room, false);
+      }, 1500);
+      return;
+    } else if (penalty && !penalty.skipped) {
+      room.lastEvent = {
+        type: penalty.type,
+        playerId: active.id,
+        message: penalty.message,
+      };
+      this.emitRoomState(room);
+    }
+
+    if (active.isBot) {
+      room.botTimer = setTimeout(() => {
+        this.executeBotTurn(room, active);
+      }, 1150);
+    }
+  }
+
+  executeBotTurn(room, bot) {
+    if (room.phase !== 'playing' || room.busy) return;
+    const active = this.getActivePlayer(room);
+    if (!active || active.id !== bot.id) return;
+
+    const plan = chooseBotTurnAction(bot, room.players, room.mode);
+
+    // Optional buy item if bot has plenty of coins
+    if (
+      room.mode === 'party' &&
+      bot.coins >= ITEM_SHOP_COST &&
+      bot.items.length < MAX_ITEMS &&
+      Math.random() < 0.45
+    ) {
+      bot.coins -= ITEM_SHOP_COST;
+      const bought = grantRandomItem(bot);
+      if (bought) {
+        room.lastEvent = {
+          type: 'shop',
+          playerId: bot.id,
+          message: `${bot.name} compró un comodín por ${ITEM_SHOP_COST} monedas.`,
+        };
+        this.emitRoomState(room);
+      }
+    }
+
+    if (plan.useItem === 'trampa') {
+      this.consumeItem(bot, 'trampa');
+      const res = applyTrampa(room.players, bot.id);
+      if (res) {
+        room.lastEvent = res;
+        this.io.to(room.code).emit('game:event', res);
+        this.emitRoomState(room);
+      }
+      room.botTimer = setTimeout(() => {
+        this.performRoll(room, bot, { diceType: plan.diceType });
+      }, 950);
+      return;
+    }
+
+    if (plan.useItem === 'dado_trucado') {
+      this.consumeItem(bot, 'dado_trucado');
+      this.performRoll(room, bot, { forcedValue: plan.forcedValue });
+      return;
+    }
+
+    if (plan.useItem === 'dado_doble') {
+      this.consumeItem(bot, 'dado_doble');
+      this.performRoll(room, bot, { useDoubleDice: true, diceType: plan.diceType });
+      return;
+    }
+
+    this.performRoll(room, bot, { diceType: plan.diceType });
+  }
+
+  consumeItem(player, itemId) {
+    const idx = player.items.indexOf(itemId);
+    if (idx === -1) return false;
+    player.items.splice(idx, 1);
+    return true;
+  }
+
+  buyItem(socket) {
+    const room = this.getRoomForSocket(socket);
+    if (!room || room.phase !== 'playing' || room.busy) {
+      return { ok: false, error: 'Espera tu turno.' };
+    }
+    if (room.mode !== 'party') return { ok: false, error: 'Solo disponible en modo Party.' };
+    const active = this.getActivePlayer(room);
+    if (!active || active.id !== socket.id) {
+      return { ok: false, error: 'No es tu turno.' };
+    }
+    if (active.coins < ITEM_SHOP_COST) {
+      return { ok: false, error: `Necesitas ${ITEM_SHOP_COST} monedas.` };
+    }
+    if (active.items.length >= MAX_ITEMS) {
+      return { ok: false, error: `Ya tienes el máximo de ${MAX_ITEMS} comodines.` };
+    }
+
+    active.coins -= ITEM_SHOP_COST;
+    const item = grantRandomItem(active);
+    const ev = {
+      type: 'shop',
+      playerId: active.id,
+      item,
+      message: `${active.name} consiguió un comodín en la tienda.`,
+    };
+    room.lastEvent = ev;
+    this.io.to(room.code).emit('game:event', ev);
+    this.emitRoomState(room);
+    return { ok: true, item };
+  }
+
+  useItem(socket, { itemId, forcedValue, diceType }) {
+    const room = this.getRoomForSocket(socket);
+    if (!room || room.phase !== 'playing' || room.busy) {
+      return { ok: false, error: 'Espera a tu turno.' };
+    }
+    if (room.mode !== 'party') return { ok: false, error: 'Solo en modo Party.' };
+    const active = this.getActivePlayer(room);
+    if (!active || active.id !== socket.id) {
+      return { ok: false, error: 'No es tu turno.' };
+    }
+    if (!active.items.includes(itemId)) {
+      return { ok: false, error: 'No tienes ese comodín.' };
+    }
+
+    if (itemId === 'escudo') {
+      return { ok: false, error: 'El Escudo se activa automáticamente al caer en peligro.' };
+    }
+
+    if (itemId === 'trampa') {
+      this.consumeItem(active, 'trampa');
+      const res = applyTrampa(room.players, active.id);
+      if (res) {
+        room.lastEvent = res;
+        this.io.to(room.code).emit('game:event', res);
+      }
+      this.emitRoomState(room);
+      return { ok: true };
+    }
+
+    if (itemId === 'dado_doble') {
+      this.consumeItem(active, 'dado_doble');
+      this.performRoll(room, active, { useDoubleDice: true, diceType: diceType || 'normal' });
+      return { ok: true };
+    }
+
+    if (itemId === 'dado_trucado') {
+      const val = Number(forcedValue);
+      if (!Number.isInteger(val) || val < 1 || val > 6) {
+        return { ok: false, error: 'Elige un número del 1 al 6.' };
+      }
+      this.consumeItem(active, 'dado_trucado');
+      this.performRoll(room, active, { forcedValue: val });
+      return { ok: true };
+    }
+
+    return { ok: false, error: 'Comodín desconocido.' };
+  }
+
+  handleRoll(socket, { diceType } = {}) {
+    const room = this.getRoomForSocket(socket);
+    if (!room || room.phase !== 'playing' || room.busy) {
+      return { ok: false, error: 'No puedes tirar ahora.' };
+    }
+    const active = this.getActivePlayer(room);
+    if (!active || active.id !== socket.id) {
+      return { ok: false, error: 'No es tu turno.' };
+    }
+    this.performRoll(room, active, { diceType: diceType || 'normal' });
+    return { ok: true };
+  }
+
+  performRoll(room, player, options) {
+    room.busy = true;
+    const roll = rollDice(player, room.mode, options);
+    const resolution = resolveMove(room.players, player.id, roll.total, room.mode);
+
+    room.lastRoll = {
+      playerId: player.id,
+      playerName: player.name,
+      ...roll,
+      timestamp: Date.now(),
+    };
+    room.lastEvent = resolution.events[resolution.events.length - 1] || null;
+
+    this.io.to(room.code).emit('game:rolled', {
+      roll: room.lastRoll,
+      resolution,
+    });
+    this.emitRoomState(room);
+
+    // Wait for client animation proportional to steps
+    const animMs = Math.min(2800, 950 + resolution.steps.length * 140);
+    room.turnTimer = setTimeout(() => {
+      if (resolution.winnerId) {
+        room.phase = 'finished';
+        room.winnerId = resolution.winnerId;
+        room.medals = computeMedals(room.players);
+        room.busy = false;
+        this.emitRoomState(room);
+        return;
+      }
+
+      room.busy = false;
+      this.advanceTurn(room, resolution.extraTurn);
+    }, animMs);
+  }
+
+  advanceTurn(room, extraTurn) {
+    if (room.phase !== 'playing') return;
+
+    if (extraTurn) {
+      this.emitRoomState(room);
+      this.prepareCurrentTurn(room);
+      return;
+    }
+
+    const nextIndex = (room.turnIndex + 1) % room.players.length;
+    const completedRound = nextIndex === 0;
+
+    if (completedRound && room.mode === 'party') {
+      // Trigger end-of-round Minigame Roulette
+      room.turnIndex = 0;
+      room.minigameManager = new MinigameManager(
+        room,
+        () => this.emitRoomState(room),
+        () => {
+          room.minigameManager = null;
+          room.round += 1;
+          room.phase = 'playing';
+          room.lastEvent = {
+            type: 'round_start',
+            message: `¡Ronda ${room.round}! Turno de ${room.players[0].name}.`,
+          };
+          this.emitRoomState(room);
+          this.prepareCurrentTurn(room);
+        }
+      );
+      room.minigameManager.start();
+      return;
+    }
+
+    if (completedRound) {
+      room.round += 1;
+    }
+    room.turnIndex = nextIndex;
+    this.emitRoomState(room);
+    this.prepareCurrentTurn(room);
+  }
+
+  handleMinigameProgress(socket, { score }) {
+    const room = this.getRoomForSocket(socket);
+    if (!room || !room.minigameManager) return;
+    room.minigameManager.updateProgress(socket.id, score);
+  }
+
+  handleMinigameSubmit(socket, { score, meta }) {
+    const room = this.getRoomForSocket(socket);
+    if (!room || !room.minigameManager) return;
+    room.minigameManager.submitScore(socket.id, score, meta);
+  }
+
+  leaveCurrentRoom(socket) {
+    const code = this.socketToRoom.get(socket.id);
+    if (!code) return;
+    this.socketToRoom.delete(socket.id);
+    socket.leave(code);
+
+    const room = this.rooms.get(code);
+    if (!room) return;
+
+    const idx = room.players.findIndex((p) => p.id === socket.id);
+    if (idx === -1) return;
+
+    if (room.phase === 'lobby') {
+      room.players.splice(idx, 1);
+    } else {
+      // In active game, convert disconnected player to a Bot so game never deadlocks
+      const player = room.players[idx];
+      player.connected = false;
+      player.isBot = true;
+      if (!player.name.endsWith('(IA)')) {
+        player.name = `${player.name} (IA)`;
+      }
+      const active = this.getActivePlayer(room);
+      if (active && active.id === player.id && room.phase === 'playing' && !room.busy) {
+        this.prepareCurrentTurn(room);
+      }
+    }
+
+    const humansLeft = room.players.filter((p) => !p.isBot && p.connected);
+    if (humansLeft.length === 0) {
+      this.clearRoomTimers(room);
+      if (room.minigameManager) room.minigameManager.clearTimers();
+      this.rooms.delete(code);
+      return;
+    }
+
+    if (room.hostId === socket.id) {
+      room.hostId = humansLeft[0].id;
+    }
+
+    this.emitRoomState(room);
+  }
+
+  serializeRoom(room) {
+    return {
+      code: room.code,
+      hostId: room.hostId,
+      mode: room.mode,
+      maxPlayers: room.maxPlayers,
+      phase: room.phase,
+      round: room.round,
+      turnIndex: room.turnIndex,
+      activePlayerId: this.getActivePlayer(room)?.id || null,
+      busy: room.busy,
+      lastRoll: room.lastRoll,
+      lastEvent: room.lastEvent,
+      winnerId: room.winnerId,
+      medals: room.medals,
+      players: room.players.map((p) => ({
+        id: p.id,
+        name: p.name,
+        isBot: p.isBot,
+        connected: p.connected,
+        characterId: p.characterId,
+        position: p.position,
+        coins: p.coins,
+        items: p.items,
+        skipTurns: p.skipTurns,
+        trappedInWell: p.trappedInWell,
+        wellTurnsLeft: p.wellTurnsLeft,
+        jailTurnsLeft: p.jailTurnsLeft,
+        stats: p.stats,
+      })),
+      minigame: room.minigameManager ? room.minigameManager.getPublicState() : null,
+    };
+  }
+
+  emitRoomState(room) {
+    this.io.to(room.code).emit('room:state', this.serializeRoom(room));
+  }
+}
