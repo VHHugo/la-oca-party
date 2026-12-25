@@ -24,6 +24,8 @@ export function BoardSVG({
   players,
   displayPositions,
   activePlayerId,
+  hoppingPlayer,
+  isSpecialJumpAnim,
   darkMode,
 }) {
   const containerRef = useRef(null);
@@ -276,43 +278,51 @@ export function BoardSVG({
               const { dx, dy } = getTokenOffset(idx, group.length);
               const isActive = p.id === activePlayerId;
               const tokenSize = group.length > 2 ? 54 : 66;
+              const isHopping = hoppingPlayer && hoppingPlayer.id === p.id;
               return (
                 <g
                   key={p.id}
                   style={{
                     transform: `translate(${pt.x + dx - tokenSize / 2}px, ${pt.y + dy - tokenSize / 2}px)`,
-                    transition: 'transform 170ms cubic-bezier(0.22, 1, 0.36, 1)',
+                    transition: isSpecialJumpAnim
+                      ? 'transform 430ms cubic-bezier(0.22, 1, 0.36, 1)'
+                      : 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)',
                   }}
                 >
-                  {isActive && (
-                    <>
-                      <circle
-                        cx={tokenSize / 2}
-                        cy={tokenSize / 2}
-                        r={tokenSize / 2 + 11}
-                        fill="none"
-                        stroke="#1A1917"
-                        strokeWidth="11"
-                      />
-                      <circle
-                        cx={tokenSize / 2}
-                        cy={tokenSize / 2}
-                        r={tokenSize / 2 + 11}
-                        fill="none"
-                        stroke="#E9B44C"
-                        strokeWidth="6"
-                      />
-                    </>
-                  )}
-                  <circle
-                    cx={tokenSize / 2 + 4}
-                    cy={tokenSize / 2 + 4}
-                    r={tokenSize / 2}
-                    fill="#1A1917"
-                  />
-                  <foreignObject x="0" y="0" width={tokenSize} height={tokenSize}>
-                    <CharacterAvatar characterId={p.characterId} size={tokenSize} />
-                  </foreignObject>
+                  <g
+                    key={isHopping ? `hop-${hoppingPlayer.seq}` : 'idle'}
+                    className={isHopping ? 'animate-token-hop' : ''}
+                  >
+                    {isActive && (
+                      <>
+                        <circle
+                          cx={tokenSize / 2}
+                          cy={tokenSize / 2}
+                          r={tokenSize / 2 + 11}
+                          fill="none"
+                          stroke="#1A1917"
+                          strokeWidth="11"
+                        />
+                        <circle
+                          cx={tokenSize / 2}
+                          cy={tokenSize / 2}
+                          r={tokenSize / 2 + 11}
+                          fill="none"
+                          stroke="#E9B44C"
+                          strokeWidth="6"
+                        />
+                      </>
+                    )}
+                    <circle
+                      cx={tokenSize / 2 + 4}
+                      cy={tokenSize / 2 + 4}
+                      r={tokenSize / 2}
+                      fill="#1A1917"
+                    />
+                    <foreignObject x="0" y="0" width={tokenSize} height={tokenSize}>
+                      <CharacterAvatar characterId={p.characterId} size={tokenSize} />
+                    </foreignObject>
+                  </g>
                 </g>
               );
             });

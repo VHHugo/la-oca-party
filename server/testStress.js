@@ -154,6 +154,7 @@ async function run() {
     const orderRes = await emitAck(socket, 'game:rollTurnOrder');
     assert.equal(orderRes.ok, true);
     await waitFor(() => latestState?.phase === 'playing', 'fase playing');
+    await emitAck(socket, 'game:boardReady');
 
     // Play until a winner reaches 63!
     const started = Date.now();

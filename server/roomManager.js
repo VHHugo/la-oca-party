@@ -96,6 +96,9 @@ export class RoomManager {
       watchdogTimer: null,
       turnStartedAt: 0,
       busyStartedAt: 0,
+      busyExpectedUntil: 0,
+      waitingForBoard: false,
+      boardReadyPlayers: new Set(),
       auxTimers: [],
     };
 
@@ -399,23 +402,63 @@ export class RoomManager {
           room.turnIndex = 0;
           room.busy = false;
           room.busyStartedAt = 0;
+          room.busyExpectedUntil = 0;
+          room.waitingForBoard = true;
+          room.boardReadyPlayers = new Set();
           room.turnStartedAt = Date.now();
           room.lastEvent = {
             type: 'start',
-            message: `¡Comienza la partida en modo ${room.mode === 'party' ? 'Party' : 'Clásico'}! Turno de ${room.players[0].name}.`,
+            message: `Preparando tablero…`,
           };
-          this.startWatchdog(room);
           this.emitRoomState(room);
-          this.prepareCurrentTurn(room);
+
+          // Safety fallback in case a client never sends game:boardReady
+          const fallback = setTimeout(() => {
+            if (room.phase === 'playing' && room.waitingForBoard) {
+              this.beginPlayingAfterBoardReady(room);
+            }
+          }, scaledMs(2400, 30));
+          room.auxTimers.push(fallback);
         } catch (err) {
           console.error('[turnOrder:startPlaying]', err);
           room.busy = false;
+          room.waitingForBoard = false;
         }
       }, scaledMs(2200, 80));
       room.auxTimers.push(t);
     }
 
     return value;
+  }
+
+  handleBoardReady(socket) {
+    const room = this.getRoomForSocket(socket);
+    if (!room) return { ok: false, error: 'Sala no encontrada.' };
+    if (room.phase !== 'playing' || !room.waitingForBoard) {
+      return { ok: true, alreadyStarted: true };
+    }
+    if (!room.boardReadyPlayers) room.boardReadyPlayers = new Set();
+    room.boardReadyPlayers.add(socket.id);
+
+    const humans = room.players.filter((p) => !p.isBot && p.connected);
+    const allReady = humans.every((p) => room.boardReadyPlayers.has(p.id));
+    if (allReady) {
+      this.beginPlayingAfterBoardReady(room);
+    }
+    return { ok: true };
+  }
+
+  beginPlayingAfterBoardReady(room) {
+    if (room.phase !== 'playing' || !room.waitingForBoard) return;
+    room.waitingForBoard = false;
+    room.turnStartedAt = Date.now();
+    room.lastEvent = {
+      type: 'start',
+      message: `¡Comienza la partida en modo ${room.mode === 'party' ? 'Party' : 'Clásico'}! Turno de ${room.players[0].name}.`,
+    };
+    this.startWatchdog(room);
+    this.emitRoomState(room);
+    this.prepareCurrentTurn(room);
   }
 
   playAgain(socket) {
@@ -432,6 +475,10 @@ export class RoomManager {
     room.turnIndex = 0;
     room.turnOrder = null;
     room.busy = false;
+    room.busyStartedAt = 0;
+    room.busyExpectedUntil = 0;
+    room.waitingForBoard = false;
+    room.boardReadyPlayers = new Set();
     room.winnerId = null;
     room.medals = null;
     room.lastRoll = null;
@@ -469,27 +516,32 @@ export class RoomManager {
   startWatchdog(room) {
     this.stopWatchdog(room);
     const intervalMs = scaledMs(1000, 120);
-    const botMaxWaitMs = scaledMs(4000, 500);
-    const busyMaxWaitMs = scaledMs(4500, 800);
+    const botMaxWaitMs = scaledMs(4200, 500);
+    const extraBusyGraceMs = scaledMs(4000, 600);
 
     room.watchdogTimer = setInterval(() => {
       try {
-        if (room.phase !== 'playing') return;
+        if (room.phase !== 'playing' || room.waitingForBoard) return;
         const now = Date.now();
         const active = this.getActivePlayer(room);
         if (!active) return;
 
-        // Recover if an animation/roll timer somehow left busy stuck
-        if (room.busy && room.busyStartedAt > 0 && now - room.busyStartedAt > busyMaxWaitMs) {
-          console.warn(`[watchdog:${room.code}] room.busy stuck > ${busyMaxWaitMs}ms, forzando avance`);
+        // Recover if an animation/roll timer somehow left busy stuck beyond expected duration + grace
+        if (
+          room.busy &&
+          room.busyExpectedUntil > 0 &&
+          now > room.busyExpectedUntil + extraBusyGraceMs
+        ) {
+          console.warn(`[watchdog:${room.code}] room.busy stuck past expected end, forzando avance`);
           this.clearRoomTimers(room);
           room.busy = false;
           room.busyStartedAt = 0;
+          room.busyExpectedUntil = 0;
           this.advanceTurn(room, false);
           return;
         }
 
-        // Force bot roll if a bot turn stalled for >= 4s
+        // Force bot roll if a bot turn stalled for >= 4.2s
         if (!room.busy && active.isBot && room.turnStartedAt > 0 && now - room.turnStartedAt >= botMaxWaitMs) {
           console.warn(`[watchdog:${room.code}] bot ${active.name} atascado > ${botMaxWaitMs}ms, forzando tirada`);
           this.executeBotTurn(room, active);
@@ -497,6 +549,7 @@ export class RoomManager {
       } catch (err) {
         console.error(`[watchdog:${room.code}]`, err);
         room.busy = false;
+        room.busyExpectedUntil = 0;
       }
     }, intervalMs);
   }
@@ -513,10 +566,11 @@ export class RoomManager {
   }
 
   prepareCurrentTurn(room) {
-    if (room.phase !== 'playing') return;
+    if (room.phase !== 'playing' || room.waitingForBoard) return;
     this.clearRoomTimers(room);
     room.busy = false;
     room.busyStartedAt = 0;
+    room.busyExpectedUntil = 0;
     room.turnStartedAt = Date.now();
 
     const active = this.getActivePlayer(room);
@@ -565,7 +619,7 @@ export class RoomManager {
             this.performRoll(room, active, { diceType: 'normal' });
           }
         }
-      }, scaledMs(1150, 35));
+      }, scaledMs(1000, 30));
     }
   }
 
@@ -749,11 +803,14 @@ export class RoomManager {
     });
     this.emitRoomState(room);
 
-    // Wait for client animation proportional to steps
-    const animMs = scaledMs(
-      Math.min(2800, 950 + resolution.steps.length * 140),
-      25
-    );
+    // Match enjoyable client choreography:
+    //   800ms dice spin + 600ms reveal + 220ms/walkStep + optional (500ms pause + 450ms jump) + 450ms settle
+    const walkCount = resolution.walkSteps?.length ?? resolution.steps.length;
+    const hasSpecial = Boolean(resolution.specialJump);
+    const normalAnimMs = 1400 + walkCount * 220 + (hasSpecial ? 950 : 0) + 450;
+    const animMs = scaledMs(normalAnimMs, 25);
+    room.busyExpectedUntil = Date.now() + animMs;
+
     room.turnTimer = setTimeout(() => {
       try {
         if (resolution.winnerId) {
@@ -762,6 +819,7 @@ export class RoomManager {
           room.medals = computeMedals(room.players);
           room.busy = false;
           room.busyStartedAt = 0;
+          room.busyExpectedUntil = 0;
           this.stopWatchdog(room);
           this.emitRoomState(room);
           return;
@@ -769,11 +827,13 @@ export class RoomManager {
 
         room.busy = false;
         room.busyStartedAt = 0;
+        room.busyExpectedUntil = 0;
         this.advanceTurn(room, resolution.extraTurn);
       } catch (err) {
         console.error('[performRoll:afterAnim]', err);
         room.busy = false;
         room.busyStartedAt = 0;
+        room.busyExpectedUntil = 0;
         this.advanceTurn(room, false);
       }
     }, animMs);
@@ -891,6 +951,7 @@ export class RoomManager {
       turnOrder: room.turnOrder,
       activePlayerId: this.getActivePlayer(room)?.id || null,
       busy: room.busy,
+      waitingForBoard: Boolean(room.waitingForBoard),
       lastRoll: room.lastRoll,
       lastEvent: room.lastEvent,
       winnerId: room.winnerId,

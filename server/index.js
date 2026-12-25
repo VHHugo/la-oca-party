@@ -70,6 +70,7 @@ io.on('connection', (socket) => {
   safeHandle('room:start', () => rooms.startGame(socket));
   safeHandle('room:playAgain', () => rooms.playAgain(socket));
   safeHandle('game:rollTurnOrder', () => rooms.handleTurnOrderRoll(socket));
+  safeHandle('game:boardReady', () => rooms.handleBoardReady(socket));
   safeHandle('game:roll', (payload) => rooms.handleRoll(socket, payload));
   safeHandle('game:useItem', (payload) => rooms.useItem(socket, payload));
   safeHandle('game:buyItem', () => rooms.buyItem(socket));

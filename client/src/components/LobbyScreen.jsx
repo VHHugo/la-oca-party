@@ -230,6 +230,47 @@ export function LobbyScreen({
           <span className="font-mono text-[10px] opacity-70">Sin repetidos</span>
         </div>
 
+        {/* Selected Character Spotlight Card */}
+        {(() => {
+          const selectedChar = CHARACTERS.find((c) => c.id === localPlayer?.characterId) || CHARACTERS[0];
+          return (
+            <div
+              className="board-card-sm rounded-xl p-2.5 flex items-center gap-3"
+              style={{ backgroundColor: darkMode ? '#2F2C27' : '#FBECC8', color: darkMode ? '#EFE9DC' : '#1A1917' }}
+            >
+              <CharacterAvatar characterId={selectedChar.id} size={58} className="shrink-0" />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="font-poster text-sm leading-none">{selectedChar.name}</span>
+                  <span
+                    className="px-1.5 py-0.5 rounded font-mono text-[9px] font-bold uppercase border border-[#1A1917]"
+                    style={{ backgroundColor: '#2A9D8F', color: '#FFFDF7' }}
+                  >
+                    {selectedChar.tag}
+                  </span>
+                </div>
+                <p className="text-[11px] font-bold leading-snug mt-1 opacity-90">
+                  {selectedChar.description}
+                </p>
+                {room.mode === 'party' && (
+                  <div className="flex items-center gap-1 mt-1.5">
+                    <span className="font-mono text-[9px] font-bold uppercase opacity-75">Dado:</span>
+                    {selectedChar.specialDice.map((val, i) => (
+                      <span
+                        key={i}
+                        className="inline-flex items-center justify-center w-4 h-4 rounded font-mono text-[9px] font-bold border border-[#1A1917]"
+                        style={{ backgroundColor: '#FFFDF7', color: '#1A1917' }}
+                      >
+                        {val}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
         <div className="grid grid-cols-2 gap-2">
           {CHARACTERS.map((char) => {
             const owner = room.players.find((p) => p.characterId === char.id);

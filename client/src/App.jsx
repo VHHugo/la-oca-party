@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { socket } from './utils/socket.js';
 import { sound } from './utils/sound.js';
+import { isBoardImageReady, preloadBoardImage } from './utils/boardPreload.js';
 import { HomeScreen } from './components/HomeScreen.jsx';
 import { LobbyScreen } from './components/LobbyScreen.jsx';
 import { TurnOrderScreen } from './components/TurnOrderScreen.jsx';
@@ -14,6 +15,10 @@ export default function App() {
   const [localPlayerId, setLocalPlayerId] = useState(socket.id || null);
   const [displayPositions, setDisplayPositions] = useState({});
   const [rolling, setRolling] = useState(false);
+  const [rollOverlay, setRollOverlay] = useState(null);
+  const [hoppingPlayer, setHoppingPlayer] = useState(null);
+  const [isSpecialJumpAnim, setIsSpecialJumpAnim] = useState(false);
+  const [boardReady, setBoardReady] = useState(isBoardImageReady());
   const [muted, setMuted] = useState(sound.isMuted());
   const [darkMode, setDarkMode] = useState(() => {
     try {
@@ -24,13 +29,28 @@ export default function App() {
   });
 
   const animTimersRef = useRef([]);
+  const spinIntervalRef = useRef(null);
   const rollingRef = useRef(false);
+  const roomRef = useRef(null);
   const sessionRef = useRef({ code: null, playerId: null });
+  const hopSeqRef = useRef(0);
 
   const setRollingSafe = (val) => {
     rollingRef.current = val;
     setRolling(val);
   };
+
+  // Preload & decode board image immediately on app startup (Home / Lobby)
+  useEffect(() => {
+    preloadBoardImage().then(() => setBoardReady(true));
+  }, []);
+
+  // Notify server once this client has decoded the board image and entered 'playing'
+  useEffect(() => {
+    if (room?.phase === 'playing' && room.waitingForBoard && boardReady) {
+      socket.emit('game:boardReady');
+    }
+  }, [room?.phase, room?.waitingForBoard, boardReady]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -44,6 +64,10 @@ export default function App() {
   const clearAnimTimers = () => {
     animTimersRef.current.forEach(clearTimeout);
     animTimersRef.current = [];
+    if (spinIntervalRef.current) {
+      clearInterval(spinIntervalRef.current);
+      spinIntervalRef.current = null;
+    }
   };
 
   useEffect(() => {
@@ -64,8 +88,9 @@ export default function App() {
     const onDisconnect = () => setConnected(false);
 
     const onRoomState = (nextRoom) => {
+      roomRef.current = nextRoom;
       setRoom(nextRoom);
-      // Sync display positions whenever not actively stepping
+      // Sync display positions whenever not actively stepping/animating
       if (!rollingRef.current) {
         const map = {};
         for (const p of nextRoom.players) {
@@ -78,32 +103,64 @@ export default function App() {
     const onRolled = ({ roll, resolution }) => {
       clearAnimTimers();
       setRollingSafe(true);
+      setIsSpecialJumpAnim(false);
       sound.playDiceRoll();
 
-      const steps = resolution.steps || [];
       const playerId = roll.playerId;
+      const roller = roomRef.current?.players?.find((p) => p.id === playerId);
+      const characterId = roller?.characterId || 'oca';
+      const playerName = roll.playerName || roller?.name || 'Jugador';
+      const dieCount = Math.max(1, roll.values?.length || 1);
 
-      const finishAnim = () => {
+      // Anchor token at startPos immediately so it never teleports before walking!
+      setDisplayPositions((prev) => ({
+        ...prev,
+        [playerId]: resolution.startPos,
+      }));
+
+      // 1) Dice spin (~800ms)
+      const randomFaces = () =>
+        Array.from({ length: dieCount }, () => Math.floor(Math.random() * 6) + 1);
+
+      setRollOverlay({
+        phase: 'spinning',
+        playerId,
+        playerName,
+        characterId,
+        values: randomFaces(),
+        total: null,
+        label: roll.label || '',
+        banner: null,
+      });
+
+      spinIntervalRef.current = setInterval(() => {
+        setRollOverlay((prev) =>
+          prev && prev.phase === 'spinning'
+            ? { ...prev, values: randomFaces() }
+            : prev
+        );
+      }, 95);
+
+      const finishAll = () => {
         clearAnimTimers();
         setRollingSafe(false);
-        // Play thematic sound for final event
+        setRollOverlay(null);
+        setIsSpecialJumpAnim(false);
+        setHoppingPlayer(null);
+
         const types = (resolution.events || []).map((e) => e.type);
         if (types.includes('win')) sound.playWinFanfare();
         else if (types.includes('shield_saved')) sound.playShield();
-        else if (types.includes('muerte')) sound.playDeath();
-        else if (types.includes('oca')) sound.playOca();
-        else if (types.includes('puente') || types.includes('dados')) sound.playBridge();
         else if (types.includes('swap')) sound.playSwap();
         else if (
           types.includes('posada') ||
           types.includes('pozo') ||
-          types.includes('carcel') ||
-          types.includes('laberinto')
+          types.includes('carcel')
         ) {
           sound.playBadSquare();
         }
 
-        // Always sync final active position + any swap target
+        // Sync final position + swaps (and server authoritative positions)
         setDisplayPositions((prev) => {
           const copy = { ...prev, [playerId]: resolution.finalPosition };
           if (resolution.swaps && resolution.swaps.length > 0) {
@@ -115,23 +172,117 @@ export default function App() {
         });
       };
 
-      if (steps.length === 0) {
-        animTimersRef.current.push(setTimeout(finishAnim, 550));
-        return;
+      // 2) Reveal rolled number (800ms -> 1400ms, 600ms pause)
+      animTimersRef.current.push(
+        setTimeout(() => {
+          if (spinIntervalRef.current) {
+            clearInterval(spinIntervalRef.current);
+            spinIntervalRef.current = null;
+          }
+          sound.playSuccess();
+          setRollOverlay({
+            phase: 'reveal',
+            playerId,
+            playerName,
+            characterId,
+            values: roll.values || [roll.total],
+            total: roll.total,
+            label: roll.label || '',
+            banner: null,
+          });
+        }, 800)
+      );
+
+      // 3) Step-by-step hop animation (starts at 1400ms, 220ms per square)
+      const walkSteps = resolution.walkSteps || resolution.steps || [];
+      const specialJump = resolution.specialJump || null;
+      const walkStartMs = 1400;
+      const stepMs = 220;
+
+      if (walkSteps.length > 0) {
+        animTimersRef.current.push(
+          setTimeout(() => {
+            setRollOverlay(null);
+          }, walkStartMs)
+        );
+
+        walkSteps.forEach((sq, i) => {
+          animTimersRef.current.push(
+            setTimeout(() => {
+              hopSeqRef.current += 1;
+              setHoppingPlayer({ id: playerId, seq: hopSeqRef.current });
+              setDisplayPositions((prev) => ({ ...prev, [playerId]: sq }));
+              sound.playStep();
+            }, walkStartMs + i * stepMs)
+          );
+        });
       }
 
-      steps.forEach((sq, i) => {
-        const t = setTimeout(() => {
-          setDisplayPositions((prev) => ({ ...prev, [playerId]: sq }));
-          sound.playStep();
-        }, 280 + i * 125);
-        animTimersRef.current.push(t);
-      });
+      const afterWalkMs = walkStartMs + walkSteps.length * stepMs + 140;
 
-      const endDelay = Math.min(2800, 340 + steps.length * 125);
-      animTimersRef.current.push(setTimeout(finishAnim, endDelay));
-      // Hard safety fallback so rollingRef can never stay stuck true
-      animTimersRef.current.push(setTimeout(() => setRollingSafe(false), 3200));
+      // 4) Special jump pause (500ms banner) + smooth glide (450ms)
+      if (specialJump) {
+        animTimersRef.current.push(
+          setTimeout(() => {
+            if (specialJump.type === 'oca') sound.playOca();
+            else if (specialJump.type === 'puente' || specialJump.type === 'dados') sound.playBridge();
+            else if (specialJump.type === 'muerte') sound.playDeath();
+            else sound.playBadSquare();
+
+            setRollOverlay({
+              phase: 'banner',
+              playerId,
+              playerName,
+              characterId,
+              values: roll.values || [roll.total],
+              total: roll.total,
+              label: '',
+              banner: specialJump.message,
+              bannerType: specialJump.type,
+            });
+          }, afterWalkMs)
+        );
+
+        animTimersRef.current.push(
+          setTimeout(() => {
+            setIsSpecialJumpAnim(true);
+            setDisplayPositions((prev) => ({ ...prev, [playerId]: specialJump.to }));
+          }, afterWalkMs + 500)
+        );
+
+        const doneMs = afterWalkMs + 500 + 480;
+        animTimersRef.current.push(setTimeout(finishAll, doneMs));
+        animTimersRef.current.push(setTimeout(finishAll, doneMs + 900));
+      } else {
+        // Check if there is a non-jump event banner (e.g. Shield, Posada, Pozo, Cárcel, Oca 59)
+        const lastEv = (resolution.events || []).find((e) =>
+          ['shield_saved', 'posada', 'pozo', 'carcel', 'oca', 'bounce'].includes(e.type)
+        );
+        if (lastEv && walkSteps.length > 0) {
+          animTimersRef.current.push(
+            setTimeout(() => {
+              setRollOverlay({
+                phase: 'banner',
+                playerId,
+                playerName,
+                characterId,
+                values: roll.values || [roll.total],
+                total: roll.total,
+                label: '',
+                banner: lastEv.message,
+                bannerType: lastEv.type,
+              });
+            }, afterWalkMs)
+          );
+          const doneMs = afterWalkMs + 420;
+          animTimersRef.current.push(setTimeout(finishAll, doneMs));
+          animTimersRef.current.push(setTimeout(finishAll, doneMs + 900));
+        } else {
+          const doneMs = Math.max(walkStartMs + 300, afterWalkMs);
+          animTimersRef.current.push(setTimeout(finishAll, doneMs));
+          animTimersRef.current.push(setTimeout(finishAll, doneMs + 900));
+        }
+      }
     };
 
     const onGameEvent = (ev) => {
@@ -193,6 +344,8 @@ export default function App() {
     socket.emit('room:leave');
     setRoom(null);
     setDisplayPositions({});
+    setRollOverlay(null);
+    setHoppingPlayer(null);
     setRollingSafe(false);
   };
 
@@ -279,6 +432,10 @@ export default function App() {
       localPlayerId={localPlayerId}
       displayPositions={displayPositions}
       rolling={rolling}
+      rollOverlay={rollOverlay}
+      hoppingPlayer={hoppingPlayer}
+      isSpecialJumpAnim={isSpecialJumpAnim}
+      boardReady={boardReady}
       onRoll={(opts) => emitAck('game:roll', opts)}
       onUseItem={(opts) => emitAck('game:useItem', opts)}
       onBuyItem={() => emitAck('game:buyItem')}

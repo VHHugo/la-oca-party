@@ -31,6 +31,7 @@ export const CHARACTERS = [
     textColor: '#1A1917',
     specialDice: [3, 3, 4, 4, 4, 4],
     tag: 'Constante',
+    description: 'Avanza segura paso a paso, sin prisas ni tropiezos.',
   },
   {
     id: 'ajolote',
@@ -40,6 +41,7 @@ export const CHARACTERS = [
     textColor: '#FFFDF7',
     specialDice: [1, 2, 3, 5, 5, 6],
     tag: 'Ágil',
+    description: 'Ágil y travieso, salta con estilo desde Xochimilco.',
   },
   {
     id: 'luchador',
@@ -49,6 +51,7 @@ export const CHARACTERS = [
     textColor: '#FFFDF7',
     specialDice: [0, 0, 5, 5, 6, 6],
     tag: 'Rudo',
+    description: 'Todo o nada desde la tercera cuerda.',
   },
   {
     id: 'calavera',
@@ -58,6 +61,7 @@ export const CHARACTERS = [
     textColor: '#FFFDF7',
     specialDice: [0, 2, 4, 4, 6, 6],
     tag: 'Pares',
+    description: 'Juega en pares y le sonríe al peligro.',
   },
   {
     id: 'xolo',
@@ -67,6 +71,7 @@ export const CHARACTERS = [
     textColor: '#FFFDF7',
     specialDice: [2, 2, 3, 4, 5, 5],
     tag: 'Leal',
+    description: 'Compañero fiel con ritmo parejo y certero.',
   },
   {
     id: 'nopal',
@@ -76,6 +81,7 @@ export const CHARACTERS = [
     textColor: '#FFFDF7',
     specialDice: [1, 3, 3, 4, 5, 5],
     tag: 'Firme',
+    description: 'Espinoso y firme, difícil de detener.',
   },
   {
     id: 'gallo',
@@ -85,6 +91,7 @@ export const CHARACTERS = [
     textColor: '#FFFDF7',
     specialDice: [1, 1, 2, 6, 6, 6],
     tag: 'Valiente',
+    description: 'Arriesga en grande para cantar victoria.',
   },
   {
     id: 'jaguar',
@@ -94,6 +101,7 @@ export const CHARACTERS = [
     textColor: '#1A1917',
     specialDice: [0, 1, 4, 5, 5, 6],
     tag: 'Veloz',
+    description: 'Sigiloso al acecho, veloz en la recta final.',
   },
 ];
 

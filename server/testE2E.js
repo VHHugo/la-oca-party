@@ -131,15 +131,20 @@ async function run() {
       ro.map((x) => `${x.rank}° ${x.name}=${x.roll}`).join(' | ')
     );
 
-    // 5. Handle human turn(s) — bots roll automatically until human turn and after!
+    // Signal boardReady (simulating img.decode() finished on phone)
+    const readyRes = await emitAck(socket, 'game:boardReady');
+    assert.equal(readyRes.ok, true, 'game:boardReady debe ser ok');
+
+    // 5. Handle human turn(s) — bots roll automatically with human-paced delays!
     let humanRolled = false;
     let guardIterations = 0;
     const initialPhaseAfterRound = () => latestState.phase === 'minigame' || latestState.round >= 2 || latestState.phase === 'finished';
 
-    while (!initialPhaseAfterRound() && guardIterations < 80) {
+    while (!initialPhaseAfterRound() && guardIterations < 160) {
       guardIterations += 1;
       if (
         latestState.phase === 'playing' &&
+        !latestState.waitingForBoard &&
         latestState.activePlayerId === humanId &&
         !latestState.busy
       ) {
@@ -147,10 +152,9 @@ async function run() {
         assert.equal(res.ok, true, `game:roll debe responder ok: ${JSON.stringify(res)}`);
         humanRolled = true;
         console.log('  PASS: Jugador humano tiró el dado con éxito');
-        // Wait for server busy state to advance so we don't spam roll
-        await new Promise((r) => setTimeout(r, 400));
+        await new Promise((r) => setTimeout(r, 600));
       } else {
-        await new Promise((r) => setTimeout(r, 250));
+        await new Promise((r) => setTimeout(r, 350));
       }
     }
 

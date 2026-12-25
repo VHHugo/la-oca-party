@@ -26,6 +26,10 @@ export function GameScreen({
   localPlayerId,
   displayPositions,
   rolling,
+  rollOverlay,
+  hoppingPlayer,
+  isSpecialJumpAnim,
+  boardReady,
   onRoll,
   onUseItem,
   onBuyItem,
@@ -41,7 +45,12 @@ export function GameScreen({
 
   const localPlayer = room.players.find((p) => p.id === localPlayerId);
   const activePlayer = room.players.find((p) => p.id === room.activePlayerId);
-  const isMyTurn = room.activePlayerId === localPlayerId && !room.busy && !rolling;
+  const isMyTurn =
+    room.activePlayerId === localPlayerId &&
+    !room.busy &&
+    !rolling &&
+    !room.waitingForBoard &&
+    boardReady;
   const char = CHARACTER_MAP[localPlayer?.characterId];
 
   useEffect(() => {
@@ -220,14 +229,90 @@ export function GameScreen({
         {toast || room.lastEvent?.message || `Turno de ${activePlayer?.name || '…'}`}
       </div>
 
-      {/* Spiral SVG Board */}
+      {/* Board viewport + Dice Spin / Special Event / Preload overlays */}
       <div className="flex-1 min-h-0 relative">
         <BoardSVG
           players={room.players}
           displayPositions={displayPositions}
           activePlayerId={room.activePlayerId}
+          hoppingPlayer={hoppingPlayer}
+          isSpecialJumpAnim={isSpecialJumpAnim}
           darkMode={darkMode}
         />
+
+        {/* Board decode lock overlay */}
+        {!boardReady && (
+          <div className="absolute inset-0 flex items-center justify-center bg-black/45 rounded-xl z-20 p-4">
+            <div className="board-card rounded-2xl px-6 py-5 text-center animate-pop">
+              <div className="w-12 h-12 rounded-xl border-[2.5px] border-[#1A1917] bg-[#E9B44C] mx-auto mb-3 flex items-center justify-center text-2xl animate-dice-tumble">
+                🎲
+              </div>
+              <div className="font-poster text-lg">Preparando tablero…</div>
+              <div className="font-mono text-[11px] opacity-75 mt-1">Cargando imagen en alta nitidez</div>
+            </div>
+          </div>
+        )}
+
+        {/* Prominent Dice Spin / Reveal Overlay */}
+        {rollOverlay && (rollOverlay.phase === 'spinning' || rollOverlay.phase === 'reveal') && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-20 p-4">
+            <div
+              className="board-card rounded-2xl px-5 py-4 flex flex-col items-center gap-2 animate-pop"
+              style={{
+                backgroundColor: rollOverlay.phase === 'reveal' ? '#E9B44C' : 'var(--surface)',
+                color: rollOverlay.phase === 'reveal' ? '#1A1917' : 'var(--ink)',
+              }}
+            >
+              <div className="flex items-center gap-2">
+                <CharacterAvatar characterId={rollOverlay.characterId} size={42} />
+                <div className="text-left">
+                  <div className="font-poster text-sm leading-tight">{rollOverlay.playerName}</div>
+                  <div className="font-mono text-[10px] font-bold opacity-80">
+                    {rollOverlay.phase === 'spinning' ? 'Tirando dado…' : `¡Avanza ${rollOverlay.total}!`}
+                  </div>
+                </div>
+              </div>
+
+              <div
+                className={`flex items-center gap-2.5 mt-1 ${
+                  rollOverlay.phase === 'spinning' ? 'animate-dice-tumble' : ''
+                }`}
+              >
+                {(rollOverlay.values || [1]).map((v, i) => (
+                  <div
+                    key={i}
+                    className="w-16 h-16 rounded-2xl border-[3px] border-[#1A1917] shadow-[3px_3px_0px_#1A1917] flex items-center justify-center font-mono text-4xl font-bold"
+                    style={{ backgroundColor: '#FFFDF7', color: '#1A1917' }}
+                  >
+                    {v}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Special Square Event Banner */}
+        {rollOverlay && rollOverlay.phase === 'banner' && (
+          <div className="pointer-events-none absolute inset-x-3 top-3 flex justify-center z-20">
+            <div
+              className="board-card rounded-xl px-4 py-2.5 text-center animate-pop"
+              style={{
+                backgroundColor:
+                  rollOverlay.bannerType === 'muerte'
+                    ? '#C84B31'
+                    : rollOverlay.bannerType === 'oca'
+                      ? '#E9B44C'
+                      : rollOverlay.bannerType === 'puente' || rollOverlay.bannerType === 'dados'
+                        ? '#2A9D8F'
+                        : '#2D6A4F',
+                color: rollOverlay.bannerType === 'oca' ? '#1A1917' : '#FFFDF7',
+              }}
+            >
+              <div className="font-poster text-base tracking-wide">{rollOverlay.banner}</div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Bottom 1-hand thumb dock */}

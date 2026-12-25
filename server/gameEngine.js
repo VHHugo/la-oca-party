@@ -108,11 +108,13 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
 
   const startPos = active.position;
   const steps = [];
+  const walkSteps = [];
   const events = [];
   const swaps = [];
   let extraTurn = false;
   let winnerId = null;
   let shieldUsed = false;
+  let specialJump = null;
 
   active.stats.turnsTaken += 1;
 
@@ -126,6 +128,8 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
     return {
       startPos,
       steps: [],
+      walkSteps: [],
+      specialJump: null,
       finalPosition: startPos,
       extraTurn: false,
       events,
@@ -142,6 +146,7 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
     if (cur === BOARD_SIZE) dir = -1;
     cur += dir;
     steps.push(cur);
+    walkSteps.push(cur);
 
     // Passing or landing on the Well frees anyone trapped inside
     if (cur === POZO && dir === 1) {
@@ -188,6 +193,8 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
     return {
       startPos,
       steps,
+      walkSteps,
+      specialJump: null,
       finalPosition: BOARD_SIZE,
       extraTurn: false,
       events,
@@ -230,6 +237,12 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
         square: target,
         message: `¡De oca a oca y tiro porque me toca! ${active.name}: ${landed} → ${target}.`,
       });
+      specialJump = {
+        type: 'oca',
+        from: landed,
+        to: target,
+        message: `¡De oca a oca! ${landed} → ${target}`,
+      };
     } else {
       // Oca 59: stays on 59 and rolls again
       events.push({
@@ -254,6 +267,12 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
       square: target,
       message: `¡De puente a puente! ${active.name}: ${landed} → ${target} y vuelve a tirar.`,
     });
+    specialJump = {
+      type: 'puente',
+      from: landed,
+      to: target,
+      message: `¡De puente a puente! ${landed} → ${target}`,
+    };
   } else if (DADOS[landed] !== undefined) {
     const target = DADOS[landed];
     active.position = target;
@@ -267,6 +286,12 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
       square: target,
       message: `¡De dado a dado! ${active.name}: ${landed} → ${target} y vuelve a tirar.`,
     });
+    specialJump = {
+      type: 'dados',
+      from: landed,
+      to: target,
+      message: `¡De dado a dado! ${landed} → ${target}`,
+    };
   } else if (landed === POSADA) {
     active.skipTurns += 1;
     active.stats.badLuckCount += 1;
@@ -308,6 +333,12 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
       square: LABERINTO_TARGET,
       message: `${active.name} se perdió en El Laberinto (42) y retrocede a la ${LABERINTO_TARGET}.`,
     });
+    specialJump = {
+      type: 'laberinto',
+      from: LABERINTO,
+      to: LABERINTO_TARGET,
+      message: `¡El Laberinto! ${LABERINTO} → ${LABERINTO_TARGET}`,
+    };
   } else if (landed === CARCEL) {
     // Free anyone already trapped in jail
     for (const other of players) {
@@ -361,6 +392,12 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
         square: 1,
         message: `¡La Muerte (58)! ${active.name} regresa a la casilla 1.`,
       });
+      specialJump = {
+        type: 'muerte',
+        from: MUERTE,
+        to: 1,
+        message: `¡La Muerte! ${MUERTE} → 1`,
+      };
     }
   }
 
@@ -410,6 +447,8 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
   return {
     startPos,
     steps,
+    walkSteps,
+    specialJump,
     finalPosition,
     extraTurn,
     events,
