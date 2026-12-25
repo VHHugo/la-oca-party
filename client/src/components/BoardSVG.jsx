@@ -1,22 +1,40 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BOARD_COORDS, BOARD_H, BOARD_W } from '../utils/boardCoords.js';
+import { CHARACTER_MAP } from '../utils/constants.js';
 import { CharacterAvatar } from './svg/CharacterAvatar.jsx';
 
+/**
+ * Clean short display label for board token pills (e.g. "Doña Lupe (IA)" -> "Lupe").
+ */
+function shortName(name = '') {
+  const clean = name.replace(/\s*\(IA\)$/i, '').trim();
+  const parts = clean.split(/\s+/);
+  const picked =
+    parts.length >= 2 && /^(don|doña|el|la)$/i.test(parts[0])
+      ? parts[1]
+      : parts[0] || clean;
+  return picked.length > 8 ? `${picked.slice(0, 7)}.` : picked;
+}
+
+/**
+ * Generous fan/grid offsets on the 1893x1284 board so multiple tokens
+ * sharing a square never cover each other's avatar or name label.
+ */
 function getTokenOffset(idx, total) {
   if (total === 1) return { dx: 0, dy: 0 };
-  if (total === 2) return idx === 0 ? { dx: -24, dy: 0 } : { dx: 24, dy: 0 };
+  if (total === 2) return idx === 0 ? { dx: -42, dy: -6 } : { dx: 42, dy: 6 };
   if (total === 3) {
     return [
-      { dx: 0, dy: -20 },
-      { dx: -24, dy: 18 },
-      { dx: 24, dy: 18 },
+      { dx: 0, dy: -40 },
+      { dx: -44, dy: 34 },
+      { dx: 44, dy: 34 },
     ][idx];
   }
   return [
-    { dx: -24, dy: -20 },
-    { dx: 24, dy: -20 },
-    { dx: -24, dy: 20 },
-    { dx: 24, dy: 20 },
+    { dx: -44, dy: -40 },
+    { dx: 44, dy: -40 },
+    { dx: -44, dy: 36 },
+    { dx: 44, dy: 36 },
   ][idx];
 }
 
@@ -170,7 +188,7 @@ export function BoardSVG({
     zoomBy(e.deltaY < 0 ? 1.12 : 0.89);
   };
 
-  // Group players by their displayed position (0..63)
+  // Group players by their displayed position (0..63) and render active player LAST (on top)
   const playersBySquare = useMemo(() => {
     const map = {};
     for (const p of players) {
@@ -183,6 +201,28 @@ export function BoardSVG({
 
   const frameBg = darkMode ? '#191816' : '#E8DCC6';
   const salidaPt = BOARD_COORDS[0];
+
+  // Flatten tokens so the active player always renders on top of siblings
+  const renderList = useMemo(() => {
+    const list = [];
+    for (const [sqStr, group] of Object.entries(playersBySquare)) {
+      const sq = Number(sqStr);
+      const pt = BOARD_COORDS[sq] || BOARD_COORDS[0];
+      group.forEach((p, idx) => {
+        const { dx, dy } = getTokenOffset(idx, group.length);
+        list.push({
+          player: p,
+          sq,
+          cx: pt.x + dx,
+          cy: pt.y + dy,
+          count: group.length,
+          isActive: p.id === activePlayerId,
+        });
+      });
+    }
+    list.sort((a, b) => (a.isActive === b.isActive ? 0 : a.isActive ? 1 : -1));
+    return list;
+  }, [playersBySquare, activePlayerId]);
 
   return (
     <div
@@ -213,7 +253,7 @@ export function BoardSVG({
           width={BOARD_W}
           height={BOARD_H}
           viewBox={`0 0 ${BOARD_W} ${BOARD_H}`}
-          style={{ display: 'block' }}
+          style={{ display: 'block', overflow: 'visible' }}
         >
           {/* High-res 3x Lanczos-upscaled traditional Mexican board */}
           <image
@@ -239,93 +279,147 @@ export function BoardSVG({
           {/* External SALIDA (0) marker badge outside square 1 */}
           <g transform={`translate(${salidaPt.x}, ${salidaPt.y})`}>
             <rect
-              x="-86"
-              y="-102"
-              width="172"
-              height="38"
+              x="-92"
+              y="-128"
+              width="184"
+              height="40"
               rx="10"
               fill="#1A1917"
               transform="translate(4,4)"
             />
             <rect
-              x="-86"
-              y="-102"
-              width="172"
-              height="38"
+              x="-92"
+              y="-128"
+              width="184"
+              height="40"
               rx="10"
               fill="#E9B44C"
               stroke="#1A1917"
-              strokeWidth="4"
+              strokeWidth="4.5"
             />
             <text
               x="0"
-              y="-76"
+              y="-101"
               textAnchor="middle"
               fontFamily="Space Mono, monospace"
               fontWeight="700"
-              fontSize="20"
+              fontSize="21"
               fill="#1A1917"
             >
               SALIDA (0) →
             </text>
           </g>
 
-          {/* Player Tokens (0..63) */}
-          {Object.entries(playersBySquare).map(([sqStr, group]) => {
-            const sq = Number(sqStr);
-            const pt = BOARD_COORDS[sq] || BOARD_COORDS[0];
-            return group.map((p, idx) => {
-              const { dx, dy } = getTokenOffset(idx, group.length);
-              const isActive = p.id === activePlayerId;
-              const tokenSize = group.length > 2 ? 54 : 66;
-              const isHopping = hoppingPlayer && hoppingPlayer.id === p.id;
-              return (
+          {/* High-contrast Player Tokens (0..63) */}
+          {renderList.map(({ player: p, cx, cy, count, isActive }) => {
+            const char = CHARACTER_MAP[p.characterId];
+            const ringColor = char?.color === '#FFFDF7' ? char?.accent || '#E76F51' : char?.color || '#2A9D8F';
+            const tokenSize = count > 2 ? 56 : 70;
+            const r = tokenSize / 2;
+            const isHopping = hoppingPlayer && hoppingPlayer.id === p.id;
+            const label = shortName(p.name);
+            const pillW = Math.max(66, label.length * 12 + 18);
+
+            return (
+              <g
+                key={p.id}
+                style={{
+                  transform: `translate(${cx - r}px, ${cy - r}px)`,
+                  transition: isSpecialJumpAnim
+                    ? 'transform 430ms cubic-bezier(0.22, 1, 0.36, 1)'
+                    : 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+                }}
+              >
                 <g
-                  key={p.id}
-                  style={{
-                    transform: `translate(${pt.x + dx - tokenSize / 2}px, ${pt.y + dy - tokenSize / 2}px)`,
-                    transition: isSpecialJumpAnim
-                      ? 'transform 430ms cubic-bezier(0.22, 1, 0.36, 1)'
-                      : 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)',
-                  }}
+                  key={isHopping ? `hop-${hoppingPlayer.seq}` : 'idle'}
+                  className={isHopping ? 'animate-token-hop' : ''}
                 >
-                  <g
-                    key={isHopping ? `hop-${hoppingPlayer.seq}` : 'idle'}
-                    className={isHopping ? 'animate-token-hop' : ''}
-                  >
-                    {isActive && (
-                      <>
-                        <circle
-                          cx={tokenSize / 2}
-                          cy={tokenSize / 2}
-                          r={tokenSize / 2 + 11}
-                          fill="none"
-                          stroke="#1A1917"
-                          strokeWidth="11"
-                        />
-                        <circle
-                          cx={tokenSize / 2}
-                          cy={tokenSize / 2}
-                          r={tokenSize / 2 + 11}
-                          fill="none"
-                          stroke="#E9B44C"
-                          strokeWidth="6"
-                        />
-                      </>
-                    )}
+                  {/* Active player bouncing downward pointer arrow */}
+                  {isActive && (
+                    <g className="animate-arrow-bob">
+                      <polygon
+                        points={`${r},-20 ${r - 17},-48 ${r + 17},-48`}
+                        fill="#1A1917"
+                        transform="translate(3,3)"
+                      />
+                      <polygon
+                        points={`${r},-20 ${r - 17},-48 ${r + 17},-48`}
+                        fill="#E9B44C"
+                        stroke="#1A1917"
+                        strokeWidth="4.5"
+                        strokeLinejoin="round"
+                      />
+                    </g>
+                  )}
+
+                  {/* Active player pulsing outer halo */}
+                  {isActive && (
                     <circle
-                      cx={tokenSize / 2 + 4}
-                      cy={tokenSize / 2 + 4}
-                      r={tokenSize / 2}
+                      cx={r}
+                      cy={r}
+                      r={r + 16}
+                      fill="none"
+                      stroke="#E9B44C"
+                      strokeWidth="7"
+                      className="animate-active-pulse"
+                    />
+                  )}
+
+                  {/* Hard offset ink shadow */}
+                  <circle cx={r + 5} cy={r + 6} r={r + 10} fill="#1A1917" />
+
+                  {/* High-contrast triple ring: Black outer + Cream + Character color */}
+                  <circle cx={r} cy={r} r={r + 10} fill="#1A1917" />
+                  <circle cx={r} cy={r} r={r + 6} fill="#FFFDF7" />
+                  <circle
+                    cx={r}
+                    cy={r}
+                    r={r + 1.5}
+                    fill={ringColor}
+                    stroke="#1A1917"
+                    strokeWidth="2.5"
+                  />
+
+                  {/* Character avatar medallion */}
+                  <foreignObject x="0" y="0" width={tokenSize} height={tokenSize}>
+                    <CharacterAvatar characterId={p.characterId} size={tokenSize} />
+                  </foreignObject>
+
+                  {/* Floating short-name pill below token */}
+                  <g transform={`translate(${r}, ${tokenSize + 10})`}>
+                    <rect
+                      x={-pillW / 2 + 2.5}
+                      y="-1"
+                      width={pillW}
+                      height="24"
+                      rx="7"
                       fill="#1A1917"
                     />
-                    <foreignObject x="0" y="0" width={tokenSize} height={tokenSize}>
-                      <CharacterAvatar characterId={p.characterId} size={tokenSize} />
-                    </foreignObject>
+                    <rect
+                      x={-pillW / 2}
+                      y="-3"
+                      width={pillW}
+                      height="24"
+                      rx="7"
+                      fill={isActive ? '#E9B44C' : '#FFFDF7'}
+                      stroke="#1A1917"
+                      strokeWidth="3"
+                    />
+                    <text
+                      x="0"
+                      y="14"
+                      textAnchor="middle"
+                      fontFamily="Space Mono, monospace"
+                      fontWeight="700"
+                      fontSize="14.5"
+                      fill="#1A1917"
+                    >
+                      {label}
+                    </text>
                   </g>
                 </g>
-              );
-            });
+              </g>
+            );
           })}
         </svg>
       </div>

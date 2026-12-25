@@ -16,6 +16,7 @@ export default function App() {
   const [displayPositions, setDisplayPositions] = useState({});
   const [rolling, setRolling] = useState(false);
   const [rollOverlay, setRollOverlay] = useState(null);
+  const [eventPopup, setEventPopup] = useState(null);
   const [hoppingPlayer, setHoppingPlayer] = useState(null);
   const [isSpecialJumpAnim, setIsSpecialJumpAnim] = useState(false);
   const [boardReady, setBoardReady] = useState(isBoardImageReady());
@@ -30,10 +31,21 @@ export default function App() {
 
   const animTimersRef = useRef([]);
   const spinIntervalRef = useRef(null);
+  const eventTimerRef = useRef(null);
   const rollingRef = useRef(false);
   const roomRef = useRef(null);
   const sessionRef = useRef({ code: null, playerId: null });
   const hopSeqRef = useRef(0);
+
+  const showEventPopup = useCallback((type, message, durationMs = 2000) => {
+    if (!message) return;
+    if (eventTimerRef.current) clearTimeout(eventTimerRef.current);
+    setEventPopup({ type, message, key: `${type}-${Date.now()}-${Math.random()}` });
+    eventTimerRef.current = setTimeout(() => {
+      setEventPopup(null);
+      eventTimerRef.current = null;
+    }, durationMs);
+  }, []);
 
   const setRollingSafe = (val) => {
     rollingRef.current = val;
@@ -127,6 +139,7 @@ export default function App() {
         playerId,
         playerName,
         characterId,
+        diceType: roll.diceType,
         values: randomFaces(),
         total: null,
         label: roll.label || '',
@@ -148,16 +161,32 @@ export default function App() {
         setIsSpecialJumpAnim(false);
         setHoppingPlayer(null);
 
-        const types = (resolution.events || []).map((e) => e.type);
-        if (types.includes('win')) sound.playWinFanfare();
-        else if (types.includes('shield_saved')) sound.playShield();
-        else if (types.includes('swap')) sound.playSwap();
-        else if (
+        const evList = resolution.events || [];
+        const types = evList.map((e) => e.type);
+        if (types.includes('win')) {
+          sound.playWinFanfare();
+          const winEv = evList.find((e) => e.type === 'win');
+          showEventPopup('win', winEv?.message, 2200);
+        } else if (types.includes('swap')) {
+          sound.playSwap();
+          const swapEv = evList.find((e) => e.type === 'swap');
+          showEventPopup('swap', swapEv?.message, 2100);
+        } else if (types.includes('shield_saved')) {
+          sound.playShield();
+          const shEv = evList.find((e) => e.type === 'shield_saved');
+          showEventPopup('shield_saved', shEv?.message, 2000);
+        } else if (
           types.includes('posada') ||
           types.includes('pozo') ||
           types.includes('carcel')
         ) {
           sound.playBadSquare();
+          const badEv = evList.find((e) => ['posada', 'pozo', 'carcel'].includes(e.type));
+          showEventPopup(badEv.type, badEv.message, 2000);
+        } else if (types.includes('freed_well') || types.includes('freed_jail')) {
+          sound.playSuccess();
+          const fEv = evList.find((e) => e.type === 'freed_well' || e.type === 'freed_jail');
+          showEventPopup(fEv.type, fEv.message, 1900);
         }
 
         // Sync final position + swaps (and server authoritative positions)
@@ -185,6 +214,7 @@ export default function App() {
             playerId,
             playerName,
             characterId,
+            diceType: roll.diceType,
             values: roll.values || [roll.total],
             total: roll.total,
             label: roll.label || '',
@@ -229,17 +259,8 @@ export default function App() {
             else if (specialJump.type === 'muerte') sound.playDeath();
             else sound.playBadSquare();
 
-            setRollOverlay({
-              phase: 'banner',
-              playerId,
-              playerName,
-              characterId,
-              values: roll.values || [roll.total],
-              total: roll.total,
-              label: '',
-              banner: specialJump.message,
-              bannerType: specialJump.type,
-            });
+            const fullMsg = (resolution.events || []).find((e) => e.type === specialJump.type)?.message || specialJump.message;
+            showEventPopup(specialJump.type, fullMsg, 1900);
           }, afterWalkMs)
         );
 
@@ -254,24 +275,14 @@ export default function App() {
         animTimersRef.current.push(setTimeout(finishAll, doneMs));
         animTimersRef.current.push(setTimeout(finishAll, doneMs + 900));
       } else {
-        // Check if there is a non-jump event banner (e.g. Shield, Posada, Pozo, Cárcel, Oca 59)
+        // Check if there is a non-jump event banner (e.g. Shield, Posada, Pozo, Cárcel, Oca 59, Bounce)
         const lastEv = (resolution.events || []).find((e) =>
           ['shield_saved', 'posada', 'pozo', 'carcel', 'oca', 'bounce'].includes(e.type)
         );
         if (lastEv && walkSteps.length > 0) {
           animTimersRef.current.push(
             setTimeout(() => {
-              setRollOverlay({
-                phase: 'banner',
-                playerId,
-                playerName,
-                characterId,
-                values: roll.values || [roll.total],
-                total: roll.total,
-                label: '',
-                banner: lastEv.message,
-                bannerType: lastEv.type,
-              });
+              showEventPopup(lastEv.type, lastEv.message, 1900);
             }, afterWalkMs)
           );
           const doneMs = afterWalkMs + 420;
@@ -286,8 +297,12 @@ export default function App() {
     };
 
     const onGameEvent = (ev) => {
+      if (!ev) return;
       if (ev.type === 'trampa') sound.playBadSquare();
-      if (ev.type === 'shop') sound.playCoin();
+      if (ev.type === 'shop' || ev.type === 'minigame_prize') sound.playCoin();
+      if (['trampa', 'shop', 'dado_doble', 'dado_trucado', 'minigame_prize'].includes(ev.type)) {
+        showEventPopup(ev.type, ev.message, ev.type === 'minigame_prize' ? 2400 : 1900);
+      }
     };
 
     socket.on('connect', onConnect);
@@ -298,13 +313,14 @@ export default function App() {
 
     return () => {
       clearAnimTimers();
+      if (eventTimerRef.current) clearTimeout(eventTimerRef.current);
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);
       socket.off('room:state', onRoomState);
       socket.off('game:rolled', onRolled);
       socket.off('game:event', onGameEvent);
     };
-  }, []);
+  }, [showEventPopup]);
 
   const emitAck = useCallback((event, payload = {}) => {
     return new Promise((resolve) => {
@@ -433,6 +449,7 @@ export default function App() {
       displayPositions={displayPositions}
       rolling={rolling}
       rollOverlay={rollOverlay}
+      eventPopup={eventPopup}
       hoppingPlayer={hoppingPlayer}
       isSpecialJumpAnim={isSpecialJumpAnim}
       boardReady={boardReady}

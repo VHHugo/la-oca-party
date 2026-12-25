@@ -12,6 +12,7 @@
     "start": "node server/index.js",
     "test:engine": "node server/testEngine.js",
     "test:e2e": "node server/testE2E.js",
-    "test:stress": "node server/testStress.js"
+    "test:stress": "node server/testStress.js",
+    "test:party": "node server/testPartyLive.js"
   }
 }

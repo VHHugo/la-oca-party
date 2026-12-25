@@ -108,11 +108,11 @@ test('El Laberinto (42 -> 39)', () => {
 test('La Cárcel (52) skips 2 turns and frees previous prisoner', () => {
   const p1 = makePlayer('p1', 'Ana', 'oca', 49);
   const p2 = makePlayer('p2', 'Luis', 'gallo', 48);
-  resolveMove([p1, p2], 'p1', 3, 'classic');
+  resolveMove([p1, p2], 'p1', 3, 'party');
   assert.equal(p1.jailTurnsLeft, 2);
 
-  // p2 lands on 52 -> frees p1, traps p2, AND swaps p1 back to 48
-  const r2 = resolveMove([p1, p2], 'p2', 4, 'classic');
+  // p2 lands on 52 in Party -> frees p1, traps p2, AND swaps p1 back to 48
+  const r2 = resolveMove([p1, p2], 'p2', 4, 'party');
   assert.equal(p1.jailTurnsLeft, 0);
   assert.equal(p2.jailTurnsLeft, 2);
   assert.equal(p1.position, 48);
@@ -146,13 +146,22 @@ test('Exact win on 63', () => {
   assert.equal(res.winnerId, 'p1');
 });
 
-test('Collision swaps positions (occupant goes to active startPos)', () => {
+test('Collision rule separated: Party swaps, Classic shares square', () => {
+  // Party mode swaps
   const p1 = makePlayer('p1', 'Ana', 'oca', 10);
   const p2 = makePlayer('p2', 'Luis', 'gallo', 13);
-  const res = resolveMove([p1, p2], 'p1', 3, 'classic');
+  const rParty = resolveMove([p1, p2], 'p1', 3, 'party');
   assert.equal(p1.position, 13);
   assert.equal(p2.position, 10);
-  assert.equal(res.swaps.length, 1);
+  assert.equal(rParty.swaps.length, 1);
+
+  // Classic mode allows sharing without swap
+  const c1 = makePlayer('c1', 'Ana', 'oca', 10);
+  const c2 = makePlayer('c2', 'Luis', 'gallo', 13);
+  const rClassic = resolveMove([c1, c2], 'c1', 3, 'classic');
+  assert.equal(c1.position, 13);
+  assert.equal(c2.position, 13);
+  assert.equal(rClassic.swaps.length, 0);
 });
 
 test('Special dice & Dado Trucado & Dado Doble in Party mode', () => {

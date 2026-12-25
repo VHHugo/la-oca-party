@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { BoardSVG } from './BoardSVG.jsx';
+import { EventBanner } from './EventBanner.jsx';
 import { CharacterAvatar } from './svg/CharacterAvatar.jsx';
 import { CHARACTER_MAP, ITEM_SHOP_COST, ITEMS, MAX_ITEMS } from '../utils/constants.js';
 import { sound } from '../utils/sound.js';
@@ -27,6 +28,7 @@ export function GameScreen({
   displayPositions,
   rolling,
   rollOverlay,
+  eventPopup,
   hoppingPlayer,
   isSpecialJumpAnim,
   boardReady,
@@ -270,6 +272,14 @@ export function GameScreen({
                   <div className="font-mono text-[10px] font-bold opacity-80">
                     {rollOverlay.phase === 'spinning' ? 'Tirando dado…' : `¡Avanza ${rollOverlay.total}!`}
                   </div>
+                  {(rollOverlay.diceType === 'special' || rollOverlay.diceType === 'doble_especial') && (
+                    <span
+                      className="inline-block mt-0.5 px-1.5 py-0.5 rounded font-mono text-[9px] font-bold border border-[#1A1917]"
+                      style={{ backgroundColor: '#2A9D8F', color: '#FFFDF7' }}
+                    >
+                      ¡DADO ESPECIAL!
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -292,27 +302,8 @@ export function GameScreen({
           </div>
         )}
 
-        {/* Special Square Event Banner */}
-        {rollOverlay && rollOverlay.phase === 'banner' && (
-          <div className="pointer-events-none absolute inset-x-3 top-3 flex justify-center z-20">
-            <div
-              className="board-card rounded-xl px-4 py-2.5 text-center animate-pop"
-              style={{
-                backgroundColor:
-                  rollOverlay.bannerType === 'muerte'
-                    ? '#C84B31'
-                    : rollOverlay.bannerType === 'oca'
-                      ? '#E9B44C'
-                      : rollOverlay.bannerType === 'puente' || rollOverlay.bannerType === 'dados'
-                        ? '#2A9D8F'
-                        : '#2D6A4F',
-                color: rollOverlay.bannerType === 'oca' ? '#1A1917' : '#FFFDF7',
-              }}
-            >
-              <div className="font-poster text-base tracking-wide">{rollOverlay.banner}</div>
-            </div>
-          </div>
-        )}
+        {/* Printed Board-Game Event Banner (swaps, special squares, items, prizes) */}
+        <EventBanner event={eventPopup} />
       </div>
 
       {/* Bottom 1-hand thumb dock */}

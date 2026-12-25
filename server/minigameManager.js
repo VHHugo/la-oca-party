@@ -1,5 +1,11 @@
-import { MINIGAMES } from './constants.js';
+import { MINIGAMES, MINIGAME_MAP } from './constants.js';
 import { grantRandomItem, randomInt } from './gameEngine.js';
+
+const FAST_TEST = process.env.FAST_TEST === '1';
+
+function scaledMs(normalMs, fastMs = 35) {
+  return FAST_TEST ? fastMs : normalMs;
+}
 
 function pickRandomMinigame(lastId) {
   const candidates = MINIGAMES.filter((m) => m.id !== lastId);
@@ -180,9 +186,11 @@ export class MinigameManager {
     this.timers = [];
   }
 
-  start() {
+  start(forcedMinigameId = null) {
     this.clearTimers();
-    const minigame = pickRandomMinigame(this.room.lastMinigameId);
+    const minigame =
+      (forcedMinigameId && MINIGAME_MAP[forcedMinigameId]) ||
+      pickRandomMinigame(this.room.lastMinigameId);
     this.room.lastMinigameId = minigame.id;
     const payload = generatePayload(minigame.id, this.room.players);
 
@@ -202,71 +210,121 @@ export class MinigameManager {
       scores,
       submitted,
       results: null,
+      meta: {},
       rouletteOrder: MINIGAMES.map((m) => ({ id: m.id, name: m.name, category: m.category })),
     };
 
     this.room.phase = 'minigame';
     this.emitState();
 
-    // Roulette -> Intro (3.2s)
+    const rouletteMs = scaledMs(3200, 35);
+    const introMs = scaledMs(2600, 35);
+    const playMs = scaledMs(minigame.durationMs, 260);
+
+    // Roulette -> Intro
     this.timers.push(
       setTimeout(() => {
-        if (!this.state) return;
-        this.state.phase = 'intro';
-        this.state.introEndsAt = Date.now() + 2600;
-        this.emitState();
+        try {
+          if (!this.state) return;
+          this.state.phase = 'intro';
+          this.state.introEndsAt = Date.now() + introMs;
+          this.emitState();
 
-        // Intro -> Playing (2.6s)
-        this.timers.push(
-          setTimeout(() => {
-            if (!this.state) return;
-            const now = Date.now();
-            this.state.phase = 'playing';
-            this.state.startedAt = now;
-            this.state.endsAt = now + minigame.durationMs;
-            this.emitState();
+          // Intro -> Playing
+          this.timers.push(
+            setTimeout(() => {
+              try {
+                if (!this.state) return;
+                const now = Date.now();
+                this.state.phase = 'playing';
+                this.state.startedAt = now;
+                this.state.endsAt = now + playMs;
+                this.emitState();
 
-            // Schedule Bot progress & submissions
-            this.scheduleBots(minigame, payload);
+                // Schedule Bot progress & submissions
+                this.scheduleBots(minigame, payload, playMs);
 
-            // Playing -> Results
-            this.timers.push(
-              setTimeout(() => {
-                this.finish();
-              }, minigame.durationMs + 400)
-            );
-          }, 2600)
-        );
-      }, 3200)
+                // Playing -> Results
+                this.timers.push(
+                  setTimeout(() => {
+                    try {
+                      this.finish();
+                    } catch (err) {
+                      console.error('[minigame:finish]', err);
+                    }
+                  }, playMs + scaledMs(400, 60))
+                );
+              } catch (err) {
+                console.error('[minigame:startPlaying]', err);
+              }
+            }, introMs)
+          );
+        } catch (err) {
+          console.error('[minigame:intro]', err);
+        }
+      }, rouletteMs)
     );
   }
 
-  scheduleBots(minigame, payload) {
+  scheduleBots(minigame, payload, playMs = minigame.durationMs) {
     const bots = this.room.players.filter((p) => p.isBot);
     for (const bot of bots) {
       const targetScore = generateBotScore(minigame.id, payload);
-      const midDelay = Math.max(2500, Math.floor(minigame.durationMs * 0.45) + randomInt(-800, 800));
-      const finalDelay = Math.max(
-        midDelay + 600,
-        Math.floor(minigame.durationMs * 0.85) + randomInt(-1200, 800)
-      );
+      const midDelay = FAST_TEST
+        ? 45
+        : Math.max(2500, Math.floor(playMs * 0.45) + randomInt(-800, 800));
+      const finalDelay = FAST_TEST
+        ? 110 + randomInt(0, 60)
+        : Math.max(
+            midDelay + 600,
+            Math.floor(playMs * 0.85) + randomInt(-1200, 800)
+          );
 
       if (minigame.id !== 'duelo_oeste' && minigame.id !== 'cuenta_exacta') {
         this.timers.push(
           setTimeout(() => {
-            if (!this.state || this.state.phase !== 'playing') return;
-            this.state.scores[bot.id] = Math.round(targetScore * 0.48);
-            this.emitState();
+            try {
+              if (!this.state || this.state.phase !== 'playing') return;
+              this.state.scores[bot.id] = Math.round(targetScore * 0.48);
+              this.emitState();
+            } catch (err) {
+              console.error('[minigame:botProgress]', err);
+            }
           }, midDelay)
         );
       }
 
       this.timers.push(
         setTimeout(() => {
-          if (!this.state || this.state.phase !== 'playing') return;
-          this.submitScore(bot.id, targetScore);
-        }, Math.min(minigame.durationMs - 400, finalDelay))
+          try {
+            if (!this.state || this.state.phase !== 'playing') return;
+            this.submitScore(bot.id, targetScore);
+          } catch (err) {
+            console.error('[minigame:botSubmit]', err);
+          }
+        }, Math.min(Math.max(60, playMs - (FAST_TEST ? 30 : 400)), finalDelay))
       );
+    }
+  }
+
+  handlePlayerRejoin(oldId, newId) {
+    if (!this.state) return;
+    if (oldId in this.state.scores) {
+      this.state.scores[newId] = this.state.scores[oldId];
+      delete this.state.scores[oldId];
+    }
+    if (oldId in this.state.submitted) {
+      this.state.submitted[newId] = this.state.submitted[oldId];
+      delete this.state.submitted[oldId];
+    }
+    if (this.state.meta && oldId in this.state.meta) {
+      this.state.meta[newId] = this.state.meta[oldId];
+      delete this.state.meta[oldId];
+    }
+    if (Array.isArray(this.state.results)) {
+      for (const r of this.state.results) {
+        if (r.playerId === oldId) r.playerId = newId;
+      }
     }
   }
 
@@ -297,7 +355,15 @@ export class MinigameManager {
     const allDone = this.room.players.every((p) => this.state.submitted[p.id]);
     if (allDone) {
       this.clearTimers();
-      this.timers.push(setTimeout(() => this.finish(), 650));
+      this.timers.push(
+        setTimeout(() => {
+          try {
+            this.finish();
+          } catch (err) {
+            console.error('[minigame:earlyFinish]', err);
+          }
+        }, scaledMs(650, 30))
+      );
     }
   }
 
@@ -343,9 +409,13 @@ export class MinigameManager {
     // Return to board after showing results
     this.timers.push(
       setTimeout(() => {
-        this.state = null;
-        this.onComplete(results);
-      }, 4600)
+        try {
+          this.state = null;
+          this.onComplete(results);
+        } catch (err) {
+          console.error('[minigame:onComplete]', err);
+        }
+      }, scaledMs(4600, 40))
     );
   }
 

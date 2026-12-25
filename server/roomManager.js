@@ -2,6 +2,7 @@ import {
   BOT_NAMES,
   CHARACTERS,
   ITEM_SHOP_COST,
+  ITEMS,
   MAX_ITEMS,
 } from './constants.js';
 import {
@@ -176,6 +177,9 @@ export class RoomManager {
       for (const entry of room.turnOrder.resolvedOrder) {
         if (entry.playerId === oldId) entry.playerId = socket.id;
       }
+    }
+    if (room.minigameManager) {
+      room.minigameManager.handlePlayerRejoin(oldId, socket.id);
     }
 
     this.socketToRoom.set(socket.id, cleanCode);
@@ -693,7 +697,7 @@ export class RoomManager {
 
   buyItem(socket) {
     const room = this.getRoomForSocket(socket);
-    if (!room || room.phase !== 'playing' || room.busy) {
+    if (!room || room.phase !== 'playing' || room.busy || room.waitingForBoard) {
       return { ok: false, error: 'Espera tu turno.' };
     }
     if (room.mode !== 'party') return { ok: false, error: 'Solo disponible en modo Party.' };
@@ -710,11 +714,12 @@ export class RoomManager {
 
     active.coins -= ITEM_SHOP_COST;
     const item = grantRandomItem(active);
+    const itemName = ITEMS[item]?.name || item;
     const ev = {
       type: 'shop',
       playerId: active.id,
       item,
-      message: `${active.name} consiguió un comodín en la tienda.`,
+      message: `${active.name} consiguió ${itemName} por ${ITEM_SHOP_COST} monedas.`,
     };
     room.lastEvent = ev;
     this.io.to(room.code).emit('game:event', ev);
@@ -724,7 +729,7 @@ export class RoomManager {
 
   useItem(socket, { itemId, forcedValue, diceType }) {
     const room = this.getRoomForSocket(socket);
-    if (!room || room.phase !== 'playing' || room.busy) {
+    if (!room || room.phase !== 'playing' || room.busy || room.waitingForBoard) {
       return { ok: false, error: 'Espera a tu turno.' };
     }
     if (room.mode !== 'party') return { ok: false, error: 'Solo en modo Party.' };
@@ -753,6 +758,13 @@ export class RoomManager {
 
     if (itemId === 'dado_doble') {
       this.consumeItem(active, 'dado_doble');
+      const ev = {
+        type: 'dado_doble',
+        playerId: active.id,
+        itemId: 'dado_doble',
+        message: `¡DADO DOBLE! ${active.name} tira 2 dados este turno.`,
+      };
+      this.io.to(room.code).emit('game:event', ev);
       this.performRoll(room, active, { useDoubleDice: true, diceType: diceType || 'normal' });
       return { ok: true };
     }
@@ -763,6 +775,14 @@ export class RoomManager {
         return { ok: false, error: 'Elige un número del 1 al 6.' };
       }
       this.consumeItem(active, 'dado_trucado');
+      const ev = {
+        type: 'dado_trucado',
+        playerId: active.id,
+        itemId: 'dado_trucado',
+        value: val,
+        message: `¡DADO TRUCADO! ${active.name} eligió avanzar ${val}.`,
+      };
+      this.io.to(room.code).emit('game:event', ev);
       this.performRoll(room, active, { forcedValue: val });
       return { ok: true };
     }
@@ -772,7 +792,7 @@ export class RoomManager {
 
   handleRoll(socket, { diceType } = {}) {
     const room = this.getRoomForSocket(socket);
-    if (!room || room.phase !== 'playing' || room.busy) {
+    if (!room || room.phase !== 'playing' || room.busy || room.waitingForBoard) {
       return { ok: false, error: 'No puedes tirar ahora.' };
     }
     const active = this.getActivePlayer(room);
@@ -852,24 +872,7 @@ export class RoomManager {
     const completedRound = nextIndex === 0;
 
     if (completedRound && room.mode === 'party') {
-      // Trigger end-of-round Minigame Roulette
-      room.turnIndex = 0;
-      room.minigameManager = new MinigameManager(
-        room,
-        () => this.emitRoomState(room),
-        () => {
-          room.minigameManager = null;
-          room.round += 1;
-          room.phase = 'playing';
-          room.lastEvent = {
-            type: 'round_start',
-            message: `¡Ronda ${room.round}! Turno de ${room.players[0].name}.`,
-          };
-          this.emitRoomState(room);
-          this.prepareCurrentTurn(room);
-        }
-      );
-      room.minigameManager.start();
+      this.launchMinigame(room, null);
       return;
     }
 
@@ -879,6 +882,42 @@ export class RoomManager {
     room.turnIndex = nextIndex;
     this.emitRoomState(room);
     this.prepareCurrentTurn(room);
+  }
+
+  launchMinigame(room, forcedMinigameId = null) {
+    this.clearRoomTimers(room);
+    room.turnIndex = 0;
+    room.busy = false;
+    room.busyStartedAt = 0;
+    room.busyExpectedUntil = 0;
+    room.minigameManager = new MinigameManager(
+      room,
+      () => this.emitRoomState(room),
+      (results) => {
+        room.minigameManager = null;
+        room.round += 1;
+        room.phase = 'playing';
+        const top = results?.[0];
+        if (top) {
+          const itemLabel = top.itemWon ? ` + ${ITEMS[top.itemWon]?.name || top.itemWon}` : '';
+          const prizeEv = {
+            type: 'minigame_prize',
+            playerId: top.playerId,
+            message: `¡${top.name} ganó el minijuego! (+${top.coinsWon} monedas${itemLabel})`,
+          };
+          room.lastEvent = prizeEv;
+          this.io.to(room.code).emit('game:event', prizeEv);
+        } else {
+          room.lastEvent = {
+            type: 'round_start',
+            message: `¡Ronda ${room.round}! Turno de ${room.players[0].name}.`,
+          };
+        }
+        this.emitRoomState(room);
+        this.prepareCurrentTurn(room);
+      }
+    );
+    room.minigameManager.start(forcedMinigameId);
   }
 
   handleMinigameProgress(socket, { score }) {

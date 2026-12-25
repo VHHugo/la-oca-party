@@ -401,9 +401,9 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
     }
   }
 
-  // Collision / Swap rule: if active ends on an occupied square (1..62)
+  // Collision / Swap rule: ONLY in Party mode! In Classic mode, multiple players share squares.
   const finalPosition = active.position;
-  if (finalPosition >= 1 && finalPosition < BOARD_SIZE) {
+  if (mode === 'party' && finalPosition >= 1 && finalPosition < BOARD_SIZE) {
     const occupant = players.find(
       (p) => p.id !== active.id && p.position === finalPosition
     );
@@ -428,7 +428,7 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
         playerId: active.id,
         targetId: occupant.id,
         square: finalPosition,
-        message: `¡Choque! ${active.name} mandó a ${occupant.name} de la ${finalPosition} a la ${startPos}.`,
+        message: `¡CHOQUE! ${active.name} mandó a ${occupant.name} de la casilla ${finalPosition} a la ${startPos}.`,
       });
     }
   }
@@ -528,7 +528,7 @@ export function applyTrampa(players, activePlayerId) {
     targetId: leader.id,
     from,
     to,
-    message: `¡Trampa! ${leader.name} retrocede de la casilla ${from} a la ${to}.`,
+    message: `¡TRAMPA AL LÍDER! ${leader.name} retrocede de la casilla ${from} a la ${to}.`,
   };
 }
 

@@ -67,13 +67,13 @@ async function run() {
       jailTurnsLeft: 0,
       stats: createPlayerStats(),
     };
-    const res = resolveMove([hugo, lupe], 'h', 1, 'classic');
+    const res = resolveMove([hugo, lupe], 'h', 1, 'party');
     assert.equal(hugo.position, 1);
     assert.equal(lupe.position, 0);
     assert.equal(res.swaps.length, 1);
     assert.equal(res.swaps[0].occupantFrom, 1);
     assert.equal(res.swaps[0].occupantTo, 0);
-    console.log('  PASS: Regresión choque exacto (1 -> 0) verificada en motor');
+    console.log('  PASS: Regresión choque exacto (1 -> 0) verificada en modo Party');
   }
 
   // 2. Full real Socket.io game to square 63 with 1 human + 3 bots

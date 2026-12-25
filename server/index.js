@@ -75,6 +75,46 @@ io.on('connection', (socket) => {
   safeHandle('game:useItem', (payload) => rooms.useItem(socket, payload));
   safeHandle('game:buyItem', () => rooms.buyItem(socket));
 
+  // Optional deterministic test hooks (strictly disabled unless ALLOW_TEST_HOOKS=1)
+  if (process.env.ALLOW_TEST_HOOKS === '1') {
+    safeHandle('test:setRoomState', (payload) => {
+      const room = rooms.getRoomForSocket(socket);
+      if (!room) return { ok: false, error: 'Room not found' };
+      rooms.clearRoomTimers(room);
+      if (room.minigameManager) {
+        room.minigameManager.clearTimers();
+        room.minigameManager = null;
+      }
+      if (typeof payload.mode === 'string') room.mode = payload.mode;
+      if (typeof payload.phase === 'string') room.phase = payload.phase;
+      if (typeof payload.turnIndex === 'number') room.turnIndex = payload.turnIndex;
+      if (typeof payload.waitingForBoard === 'boolean') room.waitingForBoard = payload.waitingForBoard;
+      if (typeof payload.busy === 'boolean') room.busy = payload.busy;
+      if (Array.isArray(payload.playersPatch)) {
+        for (const patch of payload.playersPatch) {
+          const p = room.players.find((pl) => pl.id === patch.id || pl.name === patch.name);
+          if (!p) continue;
+          if (typeof patch.position === 'number') p.position = patch.position;
+          if (typeof patch.coins === 'number') p.coins = patch.coins;
+          if (Array.isArray(patch.items)) p.items = [...patch.items];
+          if (typeof patch.skipTurns === 'number') p.skipTurns = patch.skipTurns;
+          if (typeof patch.trappedInWell === 'boolean') p.trappedInWell = patch.trappedInWell;
+          if (typeof patch.wellTurnsLeft === 'number') p.wellTurnsLeft = patch.wellTurnsLeft;
+          if (typeof patch.jailTurnsLeft === 'number') p.jailTurnsLeft = patch.jailTurnsLeft;
+        }
+      }
+      rooms.emitRoomState(room);
+      return { ok: true };
+    });
+
+    safeHandle('test:startMinigame', ({ minigameId }) => {
+      const room = rooms.getRoomForSocket(socket);
+      if (!room) return { ok: false, error: 'Room not found' };
+      rooms.launchMinigame(room, minigameId || null);
+      return { ok: true, minigameId };
+    });
+  }
+
   socket.on('room:leave', () => {
     try {
       rooms.leaveCurrentRoom(socket);
