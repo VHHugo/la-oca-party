@@ -4,11 +4,15 @@
   "private": true,
   "type": "module",
   "description": "Juego multijugador móvil en tiempo real inspirado en La Oca tradicional mexicana + Mario Party",
+  "engines": {
+    "node": ">=18.0.0"
+  },
   "scripts": {
     "dev": "node scripts/dev.js",
     "dev:server": "npm --prefix server run dev",
     "dev:client": "npm --prefix client run dev",
     "build": "npm --prefix client run build",
+    "render-build": "npm --prefix server install && npm --prefix client install --include=dev && npm --prefix client run build",
     "start": "node server/index.js",
     "test:engine": "node server/testEngine.js",
     "test:e2e": "node server/testE2E.js",

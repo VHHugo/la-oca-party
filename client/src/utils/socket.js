@@ -5,17 +5,17 @@ function resolveServerUrl() {
     return import.meta.env.VITE_SERVER_URL;
   }
   const { origin, protocol, hostname, port } = window.location;
-  // In Vite dev server (default port 5173), point to backend port 3001 on the same LAN host
+  // In local Vite dev server (5173/5174), point to backend port 3001 on the same LAN host
   if (port === '5173' || port === '5174') {
     return `${protocol}//${hostname}:3001`;
   }
-  // When served directly by Express/Node (e.g. http://192.168.1.83:3001 or deployed), use current origin
+  // In production (Render HTTPS/WSS or Express LAN server), reuse current origin with no hardcoded port
   return origin;
 }
 
 export const socket = io(resolveServerUrl(), {
   autoConnect: true,
-  transports: ['websocket', 'polling'],
+  transports: ['polling', 'websocket'],
   reconnectionAttempts: 15,
   reconnectionDelay: 600,
 });
