@@ -6,6 +6,7 @@ import {
   computeMedals,
   createPlayerStats,
   resolveMove,
+  resolveTurnOrder,
   rollDice,
 } from './gameEngine.js';
 import { OCAS } from './constants.js';
@@ -196,6 +197,41 @@ test('Medals pick winners properly & OCAS count is 13', () => {
   assert.deepEqual(medals.minigameKing.result.playerIds, ['p1']);
   assert.deepEqual(medals.mostSalado.result.playerIds, ['p2']);
   assert.deepEqual(medals.mostOcas.result.playerIds, ['p1']);
+});
+
+test('Start from position 0 (Salida outside board): 0+4 -> 4, 0+5 -> Oca 5 -> 9', () => {
+  const p1 = makePlayer('p1', 'Ana', 'oca', 0);
+  const r1 = resolveMove([p1], 'p1', 4, 'classic');
+  assert.equal(p1.position, 4);
+  assert.deepEqual(r1.steps, [1, 2, 3, 4]);
+  assert.equal(r1.extraTurn, false);
+
+  const p2 = makePlayer('p2', 'Luis', 'gallo', 0);
+  const r2 = resolveMove([p2], 'p2', 5, 'classic');
+  assert.equal(p2.position, 9);
+  assert.equal(r2.extraTurn, true);
+  assert.equal(p2.stats.ocasHit, 1);
+});
+
+test('resolveTurnOrder sorts descending and breaks ties uniquely', () => {
+  const p1 = makePlayer('p1', 'Ana', 'oca', 0);
+  const p2 = makePlayer('p2', 'Luis', 'gallo', 0);
+  const p3 = makePlayer('p3', 'Eva', 'ajolote', 0);
+  const p4 = makePlayer('p4', 'Sol', 'nopal', 0);
+  const { orderedPlayers, summary } = resolveTurnOrder(
+    [p1, p2, p3, p4],
+    { p1: 2, p2: 6, p3: 4, p4: 4 },
+    () => 0.5
+  );
+  assert.equal(orderedPlayers[0].id, 'p2');
+  assert.equal(orderedPlayers[3].id, 'p1');
+  assert.equal(summary[0].roll, 6);
+  assert.equal(summary[3].roll, 2);
+  // Tied pair (4 and 4) must have unique tieBreak values and hadTie=true
+  const tied = summary.filter((s) => s.roll === 4);
+  assert.equal(tied.length, 2);
+  assert.ok(tied[0].hadTie && tied[1].hadTie);
+  assert.notEqual(tied[0].tieBreak, tied[1].tieBreak);
 });
 
 console.log(`\nTodas las pruebas pasaron (${passed}/${passed}).\n`);

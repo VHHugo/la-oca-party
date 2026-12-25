@@ -3,6 +3,7 @@ import { socket } from './utils/socket.js';
 import { sound } from './utils/sound.js';
 import { HomeScreen } from './components/HomeScreen.jsx';
 import { LobbyScreen } from './components/LobbyScreen.jsx';
+import { TurnOrderScreen } from './components/TurnOrderScreen.jsx';
 import { GameScreen } from './components/GameScreen.jsx';
 import { VictoryScreen } from './components/VictoryScreen.jsx';
 import { MinigameHost } from './minigames/MinigameHost.jsx';
@@ -68,6 +69,7 @@ export default function App() {
       if (steps.length === 0) {
         const t = setTimeout(() => {
           setRolling(false);
+          clearAnimTimers();
         }, 600);
         animTimersRef.current.push(t);
         return;
@@ -148,8 +150,16 @@ export default function App() {
     setMuted(next);
   };
 
-  const handleCreateRoom = (nickname) => emitAck('room:create', { nickname });
-  const handleJoinRoom = (code, nickname) => emitAck('room:join', { code, nickname });
+  const handleCreateRoom = async (nickname) => {
+    const res = await emitAck('room:create', { nickname });
+    if (res?.ok && res.playerId) setLocalPlayerId(res.playerId);
+    return res;
+  };
+  const handleJoinRoom = async (code, nickname) => {
+    const res = await emitAck('room:join', { code, nickname });
+    if (res?.ok && res.playerId) setLocalPlayerId(res.playerId);
+    return res;
+  };
   const handleLeave = () => {
     clearAnimTimers();
     socket.emit('room:leave');
@@ -190,6 +200,21 @@ export default function App() {
         onAddBot={() => emitAck('room:addBot')}
         onRemoveBot={(botId) => emitAck('room:removeBot', { botId })}
         onStart={() => emitAck('room:start')}
+        onLeave={handleLeave}
+        darkMode={darkMode}
+        onToggleTheme={handleToggleTheme}
+        muted={muted}
+        onToggleMute={handleToggleMute}
+      />
+    );
+  }
+
+  if (room.phase === 'turn_order') {
+    return (
+      <TurnOrderScreen
+        room={room}
+        localPlayerId={localPlayerId}
+        onRollTurnOrder={() => emitAck('game:rollTurnOrder')}
         onLeave={handleLeave}
         darkMode={darkMode}
         onToggleTheme={handleToggleTheme}

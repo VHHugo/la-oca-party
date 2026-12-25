@@ -1,98 +1,187 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getSquareType, SQUARE_LABELS } from '../utils/constants.js';
+import { getSquareType } from '../utils/constants.js';
 import { Rosette } from './svg/Rosette.jsx';
-import { SquareIcon } from './svg/SquareIcon.jsx';
+import { TileIllustration } from './svg/TileIllustration.jsx';
 import { CharacterAvatar } from './svg/CharacterAvatar.jsx';
 
-const COLS = 9;
-const ROWS = 7;
-const TILE = 68;
-const GAP = 4;
-const PAD = 56;
-const BOARD_W = PAD * 2 + COLS * TILE + (COLS - 1) * GAP;
-const BOARD_H = PAD * 2 + ROWS * TILE + (ROWS - 1) * GAP;
+const BOARD_W = 1060;
+const BOARD_H = 720;
 
-/**
- * Generates exact 9x7 rectangular spiral coordinates for squares 1..63.
- * Starts at bottom-left (square 1) and spirals clockwise to center (square 63).
- */
-function buildSpiralTiles() {
-  const coords = [];
-  let top = 0;
-  let bottom = ROWS - 1;
-  let left = 0;
-  let right = COLS - 1;
+const CX = 530;
+const CY = 360;
+const LX = 320; // left straight start
+const RX = 740; // right straight end
+const STRAIGHT_W = RX - LX; // 420
 
-  while (left <= right && top <= bottom) {
-    // Bottom row left -> right
-    for (let c = left; c <= right; c++) coords.push({ r: bottom, c });
-    bottom--;
-    if (top > bottom) break;
+// Ring radii from center line of the stadium
+const R_OUT = 276;
+const R_MID = 198;
+const R_IN = 122;
 
-    // Right col bottom -> top
-    for (let r = bottom; r >= top; r--) coords.push({ r, c: right });
-    right--;
-    if (left > right) break;
+// Alternating traditional Mexican board colors (zero blank white tiles)
+const PALETTE = ['#2A9D8F', '#C84B31', '#E9B44C', '#2D6A4F'];
 
-    // Top row right -> left
-    for (let c = right; c >= left; c--) coords.push({ r: top, c });
-    top++;
-    if (top > bottom) break;
-
-    // Left col top -> bottom
-    for (let r = top; r <= bottom; r++) coords.push({ r, c: left });
-    left++;
+function specialFill(type, num) {
+  switch (type) {
+    case 'oca':
+      return '#E9B44C';
+    case 'puente':
+      return '#2A9D8F';
+    case 'dados':
+      return '#38998D';
+    case 'posada':
+      return '#C84B31';
+    case 'pozo':
+      return '#2D6A4F';
+    case 'laberinto':
+      return '#D89B35';
+    case 'carcel':
+      return '#475569';
+    case 'muerte':
+      return '#B53824';
+    default:
+      return PALETTE[(num - 1) % PALETTE.length];
   }
-
-  return coords.slice(0, 63).map((pos, idx) => {
-    const num = idx + 1;
-    const x = PAD + pos.c * (TILE + GAP);
-    const y = PAD + pos.r * (TILE + GAP);
-    return {
-      num,
-      r: pos.r,
-      c: pos.c,
-      x,
-      y,
-      cx: x + TILE / 2,
-      cy: y + TILE / 2,
-      type: getSquareType(num),
-    };
-  });
 }
 
-const TILE_COLORS = {
-  normal: '#FFFDF7',
-  normalAlt: '#F2E9D8',
-  salida: '#95D5B2',
-  meta: '#E9B44C',
-  oca: '#E9B44C',
-  puente: '#64B5AC',
-  dados: '#7CC6BC',
-  posada: '#E5987F',
-  pozo: '#94A3B8',
-  laberinto: '#DFB062',
-  carcel: '#94A3B8',
-  muerte: '#C84B31',
-};
+function makeRectTile(num, x, y, w, h) {
+  const type = getSquareType(num);
+  return {
+    num,
+    type,
+    fill: specialFill(type, num),
+    d: `M ${x} ${y} H ${x + w} V ${y + h} H ${x} Z`,
+    cx: x + w / 2,
+    cy: y + h / 2,
+    lx: x + 13,
+    ly: y + 14,
+  };
+}
+
+/**
+ * Generates an annular curved wedge tile around center (ox, oy).
+ * Angles in radians: 0 = right (+X), +PI/2 = bottom (+Y), -PI/2 = top (-Y).
+ */
+function makeArcTile(num, ox, oy, rIn, rOut, a0, a1) {
+  const type = getSquareType(num);
+  const p1x = ox + Math.cos(a0) * rOut;
+  const p1y = oy + Math.sin(a0) * rOut;
+  const p2x = ox + Math.cos(a1) * rOut;
+  const p2y = oy + Math.sin(a1) * rOut;
+  const p3x = ox + Math.cos(a1) * rIn;
+  const p3y = oy + Math.sin(a1) * rIn;
+  const p4x = ox + Math.cos(a0) * rIn;
+  const p4y = oy + Math.sin(a0) * rIn;
+  const sweep = a1 > a0 ? 1 : 0;
+
+  const d = [
+    `M ${p1x.toFixed(1)} ${p1y.toFixed(1)}`,
+    `A ${rOut} ${rOut} 0 0 ${sweep} ${p2x.toFixed(1)} ${p2y.toFixed(1)}`,
+    `L ${p3x.toFixed(1)} ${p3y.toFixed(1)}`,
+    `A ${rIn} ${rIn} 0 0 ${sweep ? 0 : 1} ${p4x.toFixed(1)} ${p4y.toFixed(1)}`,
+    'Z',
+  ].join(' ');
+
+  const aMid = (a0 + a1) / 2;
+  const rMid = (rIn + rOut) / 2;
+  const rNum = rOut - 18;
+
+  return {
+    num,
+    type,
+    fill: specialFill(type, num),
+    d,
+    cx: ox + Math.cos(aMid) * rMid,
+    cy: oy + Math.sin(aMid) * rMid,
+    lx: ox + Math.cos(aMid) * rNum,
+    ly: oy + Math.sin(aMid) * rNum,
+  };
+}
+
+/**
+ * Continuous oval/stadium spiral faithfully modeled after the 2 attached Mexican board photos:
+ *   Outer lap (1..32):  bottom 1..8, right curve 9..17, top 18..26, left curve 27..32
+ *   Inner lap (33..58): bottom 33..41, right curve 42..46, top 47..54, left curve 55..58
+ *   Final stretch (59..62) leading into central oval Meta 63 / "Juego de la Oca"
+ */
+function buildOvalSpiralTiles() {
+  const tiles = [];
+
+  // ── Outer Lap (1..32) ──
+  // Bottom straight left->right: 1..8
+  const w1 = STRAIGHT_W / 8;
+  for (let i = 0; i < 8; i++) {
+    tiles.push(makeRectTile(1 + i, LX + i * w1, CY + R_MID, w1, R_OUT - R_MID));
+  }
+  // Right curve bottom->top (+PI/2 -> -PI/2): 9..17 (9 wedges)
+  for (let i = 0; i < 9; i++) {
+    const a0 = Math.PI / 2 - (i * Math.PI) / 9;
+    const a1 = Math.PI / 2 - ((i + 1) * Math.PI) / 9;
+    tiles.push(makeArcTile(9 + i, RX, CY, R_MID, R_OUT, a0, a1));
+  }
+  // Top straight right->left: 18..26 (9 tiles)
+  const w2 = STRAIGHT_W / 9;
+  for (let i = 0; i < 9; i++) {
+    tiles.push(makeRectTile(18 + i, RX - (i + 1) * w2, CY - R_OUT, w2, R_OUT - R_MID));
+  }
+  // Left curve top->bottom (-PI/2 -> -3*PI/2): 27..32 (6 wedges)
+  for (let i = 0; i < 6; i++) {
+    const a0 = -Math.PI / 2 - (i * Math.PI) / 6;
+    const a1 = -Math.PI / 2 - ((i + 1) * Math.PI) / 6;
+    tiles.push(makeArcTile(27 + i, LX, CY, R_MID, R_OUT, a0, a1));
+  }
+
+  // ── Inner Lap (33..58) ──
+  // Bottom straight left->right: 33..41 (9 tiles)
+  const w3 = STRAIGHT_W / 9;
+  for (let i = 0; i < 9; i++) {
+    tiles.push(makeRectTile(33 + i, LX + i * w3, CY + R_IN, w3, R_MID - R_IN));
+  }
+  // Right curve bottom->top (+PI/2 -> -PI/2): 42..46 (5 wedges)
+  for (let i = 0; i < 5; i++) {
+    const a0 = Math.PI / 2 - (i * Math.PI) / 5;
+    const a1 = Math.PI / 2 - ((i + 1) * Math.PI) / 5;
+    tiles.push(makeArcTile(42 + i, RX, CY, R_IN, R_MID, a0, a1));
+  }
+  // Top straight right->left: 47..54 (8 tiles)
+  const w4 = STRAIGHT_W / 8;
+  for (let i = 0; i < 8; i++) {
+    tiles.push(makeRectTile(47 + i, RX - (i + 1) * w4, CY - R_MID, w4, R_MID - R_IN));
+  }
+  // Left curve top->bottom (-PI/2 -> -3*PI/2): 55..58 (4 wedges)
+  for (let i = 0; i < 4; i++) {
+    const a0 = -Math.PI / 2 - (i * Math.PI) / 4;
+    const a1 = -Math.PI / 2 - ((i + 1) * Math.PI) / 4;
+    tiles.push(makeArcTile(55 + i, LX, CY, R_IN, R_MID, a0, a1));
+  }
+
+  // ── Final Straight (59..62) inside central oval leading right to Meta 63 ──
+  for (let i = 0; i < 4; i++) {
+    tiles.push(makeRectTile(59 + i, 290 + i * 64, 404, 64, 70));
+  }
+
+  return tiles;
+}
+
+// External Salida (0) staging plaque at bottom-left outside square 1
+const SALIDA_ANCHOR = { x: 162, y: 650 };
+const META_ANCHOR = { x: 642, y: 416 };
 
 function getTokenOffset(idx, total) {
-  if (total === 1) return { dx: 0, dy: 4 };
-  if (total === 2) {
-    return idx === 0 ? { dx: -13, dy: 6 } : { dx: 13, dy: 6 };
-  }
+  if (total === 1) return { dx: 0, dy: 0 };
+  if (total === 2) return idx === 0 ? { dx: -14, dy: 0 } : { dx: 14, dy: 0 };
   if (total === 3) {
     return [
-      { dx: 0, dy: -6 },
-      { dx: -13, dy: 12 },
-      { dx: 13, dy: 12 },
+      { dx: 0, dy: -11 },
+      { dx: -14, dy: 11 },
+      { dx: 14, dy: 11 },
     ][idx];
   }
   return [
-    { dx: -13, dy: -6 },
-    { dx: 13, dy: -6 },
-    { dx: -13, dy: 14 },
-    { dx: 13, dy: 14 },
+    { dx: -14, dy: -11 },
+    { dx: 14, dy: -11 },
+    { dx: -14, dy: 11 },
+    { dx: 14, dy: 11 },
   ][idx];
 }
 
@@ -102,11 +191,16 @@ export function BoardSVG({
   activePlayerId,
   darkMode,
 }) {
-  const tiles = useMemo(() => buildSpiralTiles(), []);
-  const tileMap = useMemo(() => Object.fromEntries(tiles.map((t) => [t.num, t])), [tiles]);
-  const containerRef = useRef(null);
+  const tiles = useMemo(() => buildOvalSpiralTiles(), []);
+  const tileMap = useMemo(() => {
+    const map = { 0: { cx: SALIDA_ANCHOR.x, cy: SALIDA_ANCHOR.y } };
+    for (const t of tiles) map[t.num] = t;
+    map[63] = { cx: META_ANCHOR.x, cy: META_ANCHOR.y };
+    return map;
+  }, [tiles]);
 
-  const [scale, setScale] = useState(0.58);
+  const containerRef = useRef(null);
+  const [scale, setScale] = useState(0.5);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const gestureRef = useRef({
     dragging: false,
@@ -123,8 +217,8 @@ export function BoardSVG({
     if (!el) return;
     const rect = el.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    const fitScale = Math.min(rect.width / BOARD_W, rect.height / BOARD_H) * 0.96;
-    const clamped = Math.max(0.38, Math.min(1.15, fitScale));
+    const fitScale = Math.min(rect.width / BOARD_W, rect.height / BOARD_H) * 0.98;
+    const clamped = Math.max(0.32, Math.min(1.15, fitScale));
     setScale(clamped);
     setOffset({
       x: (rect.width - BOARD_W * clamped) / 2,
@@ -137,13 +231,16 @@ export function BoardSVG({
       const el = containerRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
-      const targetPos = displayPositions?.[targetId] ?? players.find((p) => p.id === targetId)?.position ?? 1;
-      const tile = tileMap[targetPos] || tileMap[1];
+      const targetPos =
+        displayPositions?.[targetId] ??
+        players.find((p) => p.id === targetId)?.position ??
+        0;
+      const pt = tileMap[targetPos] || tileMap[0];
       const targetScale = Math.max(scale, Math.min(1.05, Math.min(rect.width, rect.height) / 360));
       setScale(targetScale);
       setOffset({
-        x: rect.width / 2 - tile.cx * targetScale,
-        y: rect.height / 2 - tile.cy * targetScale,
+        x: rect.width / 2 - pt.cx * targetScale,
+        y: rect.height / 2 - pt.cy * targetScale,
       });
     },
     [activePlayerId, displayPositions, players, scale, tileMap]
@@ -162,7 +259,7 @@ export function BoardSVG({
     const cx = rect.width / 2;
     const cy = rect.height / 2;
     setScale((prev) => {
-      const next = Math.max(0.38, Math.min(2.2, prev * factor));
+      const next = Math.max(0.32, Math.min(2.3, prev * factor));
       setOffset((o) => ({
         x: cx - ((cx - o.x) / prev) * next,
         y: cy - ((cy - o.y) / prev) * next,
@@ -171,7 +268,6 @@ export function BoardSVG({
     });
   };
 
-  // Pointer & touch handlers for 1-finger pan and 2-finger pinch zoom
   const handleTouchStart = (e) => {
     if (e.touches.length === 1) {
       gestureRef.current = {
@@ -196,18 +292,20 @@ export function BoardSVG({
 
   const handleTouchMove = (e) => {
     if (e.touches.length === 1 && gestureRef.current.dragging) {
-      const dx = e.touches[0].clientX - gestureRef.current.startX;
-      const dy = e.touches[0].clientY - gestureRef.current.startY;
-      setOffset({ x: gestureRef.current.origX + dx, y: gestureRef.current.origY + dy });
+      setOffset({
+        x: gestureRef.current.origX + (e.touches[0].clientX - gestureRef.current.startX),
+        y: gestureRef.current.origY + (e.touches[0].clientY - gestureRef.current.startY),
+      });
     } else if (e.touches.length === 2 && gestureRef.current.pinchDist > 0) {
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
       const dist = Math.hypot(dx, dy);
-      const nextScale = Math.max(
-        0.38,
-        Math.min(2.2, gestureRef.current.pinchScale * (dist / gestureRef.current.pinchDist))
+      setScale(
+        Math.max(
+          0.32,
+          Math.min(2.3, gestureRef.current.pinchScale * (dist / gestureRef.current.pinchDist))
+        )
       );
-      setScale(nextScale);
     }
   };
 
@@ -243,31 +341,26 @@ export function BoardSVG({
     zoomBy(e.deltaY < 0 ? 1.12 : 0.89);
   };
 
-  // Group players by their displayed square so tokens offset cleanly
+  // Group players by their displayed position (0..63)
   const playersBySquare = useMemo(() => {
     const map = {};
     for (const p of players) {
-      const sq = displayPositions?.[p.id] ?? p.position ?? 1;
+      const sq = displayPositions?.[p.id] ?? p.position ?? 0;
       if (!map[sq]) map[sq] = [];
       map[sq].push(p);
     }
     return map;
   }, [players, displayPositions]);
 
-  // Decorative spiral connector path
-  const spiralPath = useMemo(() => {
-    return tiles.map((t, i) => `${i === 0 ? 'M' : 'L'} ${t.cx} ${t.cy}`).join(' ');
-  }, [tiles]);
-
-  const frameBg = darkMode ? '#204E3A' : '#2D6A4F';
-  const boardBg = darkMode ? '#2B2823' : '#EDE4D1';
   const ink = '#1A1917';
+  const spandrelBg = darkMode ? '#332C1E' : '#F3CA52';
+  const centerCream = darkMode ? '#2B2823' : '#F6EFDF';
 
   return (
     <div
       ref={containerRef}
       className="relative w-full h-full overflow-hidden touch-game-area cursor-grab active:cursor-grabbing board-card rounded-xl"
-      style={{ backgroundColor: frameBg }}
+      style={{ backgroundColor: spandrelBg }}
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
@@ -294,179 +387,348 @@ export function BoardSVG({
           viewBox={`0 0 ${BOARD_W} ${BOARD_H}`}
           style={{ display: 'block' }}
         >
-          {/* Outer printed board frame */}
+          <defs>
+            {/* Folk geometric repeating border pattern inspired by the attached vintage board */}
+            <pattern id="folkBorder" width="22" height="22" patternUnits="userSpaceOnUse">
+              <rect width="22" height="22" fill="#F5E6D3" />
+              <path d="M11 2 L20 11 L11 20 L2 11 Z" fill="none" stroke="#C84B31" strokeWidth="2.2" />
+              <circle cx="11" cy="11" r="3" fill="#C84B31" />
+            </pattern>
+          </defs>
+
+          {/* Outer printed folk border */}
+          <rect x="0" y="0" width={BOARD_W} height={BOARD_H} fill="url(#folkBorder)" />
           <rect
-            x="6"
-            y="6"
-            width={BOARD_W - 12}
-            height={BOARD_H - 12}
+            x="22"
+            y="22"
+            width={BOARD_W - 44}
+            height={BOARD_H - 44}
             rx="16"
-            fill={frameBg}
+            fill={spandrelBg}
             stroke={ink}
-            strokeWidth="4"
+            strokeWidth="4.5"
           />
           <rect
-            x="20"
-            y="20"
-            width={BOARD_W - 40}
-            height={BOARD_H - 40}
+            x="30"
+            y="30"
+            width={BOARD_W - 60}
+            height={BOARD_H - 60}
             rx="12"
-            fill={boardBg}
-            stroke={ink}
+            fill="none"
+            stroke="#C84B31"
             strokeWidth="3"
           />
 
-          {/* 4 traditional corner rosettes */}
-          <g transform={`translate(10, 10)`}>
-            <Rosette size={42} />
-          </g>
-          <g transform={`translate(${BOARD_W - 52}, 10)`}>
-            <Rosette size={42} />
-          </g>
-          <g transform={`translate(10, ${BOARD_H - 52})`}>
-            <Rosette size={42} />
-          </g>
-          <g transform={`translate(${BOARD_W - 52}, ${BOARD_H - 52})`}>
-            <Rosette size={42} />
-          </g>
+          {/* 4 traditional Mexican corner rosettes */}
+          <g transform="translate(36, 36)"><Rosette size={86} /></g>
+          <g transform={`translate(${BOARD_W - 122}, 36)`}><Rosette size={86} /></g>
+          <g transform={`translate(36, ${BOARD_H - 122})`}><Rosette size={86} /></g>
+          <g transform={`translate(${BOARD_W - 122}, ${BOARD_H - 122})`}><Rosette size={86} /></g>
 
-          {/* Subtle board path spine */}
-          <path
-            d={spiralPath}
-            fill="none"
-            stroke="#C84B31"
-            strokeWidth="5"
-            strokeDasharray="6 8"
-            opacity="0.35"
+          {/* Stadium spiral shadow & outer dark ribbon */}
+          <rect
+            x={LX - R_OUT - 4}
+            y={CY - R_OUT - 4}
+            width={STRAIGHT_W + (R_OUT + 4) * 2}
+            height={(R_OUT + 4) * 2}
+            rx={R_OUT + 4}
+            fill={ink}
           />
 
-          {/* 63 Tiles */}
+          {/* 62 track tiles (every tile colored & illustrated!) */}
           {tiles.map((tile) => {
-            const fill =
-              tile.type === 'normal'
-                ? tile.num % 2 === 0
-                  ? TILE_COLORS.normal
-                  : TILE_COLORS.normalAlt
-                : TILE_COLORS[tile.type];
-            const isDanger = tile.type === 'muerte';
-            const label = SQUARE_LABELS[tile.type];
-
+            const isOca = tile.type === 'oca';
+            const isDeath = tile.type === 'muerte';
             return (
               <g key={tile.num}>
-                {/* Hard tile shadow */}
-                <rect
-                  x={tile.x + 2.5}
-                  y={tile.y + 2.5}
-                  width={TILE}
-                  height={TILE}
-                  rx="7"
-                  fill={ink}
-                />
-                {/* Tile face */}
-                <rect
-                  x={tile.x}
-                  y={tile.y}
-                  width={TILE}
-                  height={TILE}
-                  rx="7"
-                  fill={fill}
+                <path
+                  d={tile.d}
+                  fill={tile.fill}
                   stroke={ink}
-                  strokeWidth="2.5"
+                  strokeWidth="3"
+                  strokeLinejoin="round"
                 />
-                {/* Number top-left */}
-                <text
-                  x={tile.x + 6}
-                  y={tile.y + 15}
-                  fontFamily="Space Mono, monospace"
-                  fontWeight="700"
-                  fontSize="12.5"
-                  fill={isDanger ? '#FFFDF7' : ink}
-                >
-                  {tile.num}
-                </text>
-
-                {/* Special icon center */}
-                {tile.type !== 'normal' && (
-                  <g transform={`translate(${tile.cx - 15}, ${tile.cy - 14})`}>
-                    <SquareIcon type={tile.type} size={30} />
-                  </g>
+                {/* Subtle inner frame line for woodblock print richness */}
+                {isOca && (
+                  <path
+                    d={tile.d}
+                    fill="none"
+                    stroke="#FFFDF7"
+                    strokeWidth="1.6"
+                    opacity="0.6"
+                  />
                 )}
-
-                {/* Tiny printed label at bottom */}
-                {label && (
+                {/* Tile illustration */}
+                <g transform={`translate(${tile.cx - 17}, ${tile.cy - 15})`}>
+                  <TileIllustration num={tile.num} type={tile.type} size={34} />
+                </g>
+                {/* Crisp number pill */}
+                <g transform={`translate(${tile.lx}, ${tile.ly})`}>
+                  <rect
+                    x="-11.5"
+                    y="-9.5"
+                    width="23"
+                    height="17"
+                    rx="4"
+                    fill={isDeath ? '#1A1917' : '#FFFDF7'}
+                    stroke={ink}
+                    strokeWidth="1.6"
+                  />
                   <text
-                    x={tile.cx}
-                    y={tile.y + TILE - 6}
+                    x="0"
+                    y="3"
                     textAnchor="middle"
                     fontFamily="Space Mono, monospace"
                     fontWeight="700"
-                    fontSize="8.5"
-                    fill={isDanger ? '#FFFDF7' : ink}
+                    fontSize="11.5"
+                    fill={isDeath ? '#FFFDF7' : ink}
                   >
-                    {label}
+                    {tile.num}
                   </text>
-                )}
-
-                {/* Jump hints for bridges/dice */}
-                {tile.num === 6 && (
-                  <text x={tile.x + TILE - 6} y={tile.y + 14} textAnchor="end" fontFamily="Space Mono, monospace" fontWeight="700" fontSize="9" fill={ink}>
-                    →12
-                  </text>
-                )}
-                {tile.num === 12 && (
-                  <text x={tile.x + TILE - 6} y={tile.y + 14} textAnchor="end" fontFamily="Space Mono, monospace" fontWeight="700" fontSize="9" fill={ink}>
-                    →6
-                  </text>
-                )}
-                {tile.num === 26 && (
-                  <text x={tile.x + TILE - 6} y={tile.y + 14} textAnchor="end" fontFamily="Space Mono, monospace" fontWeight="700" fontSize="9" fill={ink}>
-                    →53
-                  </text>
-                )}
-                {tile.num === 53 && (
-                  <text x={tile.x + TILE - 6} y={tile.y + 14} textAnchor="end" fontFamily="Space Mono, monospace" fontWeight="700" fontSize="9" fill={ink}>
-                    →26
-                  </text>
-                )}
-                {tile.num === 42 && (
-                  <text x={tile.x + TILE - 6} y={tile.y + 14} textAnchor="end" fontFamily="Space Mono, monospace" fontWeight="700" fontSize="9" fill={ink}>
-                    →39
-                  </text>
-                )}
+                </g>
               </g>
             );
           })}
 
-          {/* Player Tokens */}
+          {/* Gold divider ring between outer lap and inner lap with red folk stars */}
+          <rect
+            x={LX - R_MID}
+            y={CY - R_MID}
+            width={STRAIGHT_W + R_MID * 2}
+            height={R_MID * 2}
+            rx={R_MID}
+            fill="none"
+            stroke="#E9B44C"
+            strokeWidth="5"
+          />
+          <rect
+            x={LX - R_MID}
+            y={CY - R_MID}
+            width={STRAIGHT_W + R_MID * 2}
+            height={R_MID * 2}
+            rx={R_MID}
+            fill="none"
+            stroke={ink}
+            strokeWidth="1.8"
+          />
+
+          {/* Red divider star accents along the ring like the reference photos */}
+          {[320, 460, 600, 740].map((x) => (
+            <g key={`st-t-${x}`}>
+              <circle cx={x} cy={CY - R_MID} r="5.5" fill="#C84B31" stroke={ink} strokeWidth="1.5" />
+              <circle cx={x} cy={CY + R_MID} r="5.5" fill="#C84B31" stroke={ink} strokeWidth="1.5" />
+            </g>
+          ))}
+
+          {/* ── Central Oval: Vintage Plaque + "Juego de la Oca" + Meta 63 ── */}
+          <rect
+            x={LX - R_IN + 10}
+            y={CY - R_IN + 10}
+            width={STRAIGHT_W + (R_IN - 10) * 2}
+            height={(R_IN - 10) * 2}
+            rx={R_IN - 10}
+            fill={centerCream}
+            stroke={ink}
+            strokeWidth="3.5"
+          />
+
+          {/* Vintage rules summary box (upper-left of center oval, matching photo) */}
+          <g>
+            <rect
+              x="266"
+              y="264"
+              width="290"
+              height="128"
+              rx="14"
+              fill={darkMode ? '#24221F' : '#FBF6EA'}
+              stroke={ink}
+              strokeWidth="2.5"
+            />
+            <text
+              x="411"
+              y="286"
+              textAnchor="middle"
+              fontFamily="Archivo Black, sans-serif"
+              fontSize="16"
+              fill="#C84B31"
+            >
+              INDICACIONES
+            </text>
+            <line x1="290" y1="294" x2="532" y2="294" stroke={ink} strokeWidth="1.6" />
+            <g fontFamily="Space Mono, monospace" fontSize="9.8" fontWeight="700" fill={darkMode ? '#EFE9DC' : ink}>
+              <text x="282" y="311">• Oca (5,9,14...): siguiente oca y tira</text>
+              <text x="282" y="326">• Puente (6↔12) y Dados (26↔53): salta</text>
+              <text x="282" y="341">• Posada 19: −1 · Cárcel 52: −2 turnos</text>
+              <text x="282" y="356">• Pozo 31: espera · Lab. 42 → 39</text>
+              <text x="282" y="371">• Muerte 58 → 1 · Meta 63 exacta</text>
+            </g>
+          </g>
+
+          {/* Golden acanthus flourish around Meta 63 & Title (right side of oval) */}
+          <path
+            d="M570 264 C615 248, 668 258, 706 286 C754 274, 796 314, 790 364 C804 404, 774 446, 728 456 C672 478, 594 470, 566 440 Z"
+            fill="#E9B44C"
+            stroke={ink}
+            strokeWidth="2.8"
+          />
+
+          {/* Port / industrial silhouette accent like the vintage Mexico City board */}
+          <path
+            d="M584 446 L584 378 L612 378 L612 396 L640 396 L640 366 L660 366 L660 446 Z"
+            fill="#2D6A4F"
+            opacity="0.35"
+          />
+
+          {/* Prominent Meta 63 Medallion */}
+          <g transform={`translate(${META_ANCHOR.x}, ${META_ANCHOR.y})`}>
+            <circle cx="3" cy="3" r="44" fill={ink} />
+            <circle cx="0" cy="0" r="44" fill="#C84B31" stroke={ink} strokeWidth="3.5" />
+            <circle cx="0" cy="0" r="35" fill="#E9B44C" stroke={ink} strokeWidth="2.2" />
+            <text
+              x="0"
+              y="-14"
+              textAnchor="middle"
+              fontFamily="Space Mono, monospace"
+              fontWeight="700"
+              fontSize="11"
+              fill={ink}
+            >
+              META
+            </text>
+            <text
+              x="0"
+              y="22"
+              textAnchor="middle"
+              fontFamily="Archivo Black, sans-serif"
+              fontSize="38"
+              fill={ink}
+            >
+              63
+            </text>
+          </g>
+
+          {/* "Juego de la Oca" Classic Centerpiece Title */}
+          <g transform="translate(718, 344)">
+            <text
+              x="0"
+              y="-34"
+              textAnchor="middle"
+              fontFamily="Archivo Black, sans-serif"
+              fontSize="26"
+              fill="#FFFDF7"
+              stroke={ink}
+              strokeWidth="4.5"
+              paintOrder="stroke fill"
+            >
+              Juego
+            </text>
+            <text
+              x="0"
+              y="-8"
+              textAnchor="middle"
+              fontFamily="Space Mono, monospace"
+              fontWeight="700"
+              fontSize="15"
+              fill={ink}
+            >
+              de la
+            </text>
+            <text
+              x="0"
+              y="26"
+              textAnchor="middle"
+              fontFamily="Archivo Black, sans-serif"
+              fontSize="34"
+              fill="#C84B31"
+              stroke={ink}
+              strokeWidth="4.5"
+              paintOrder="stroke fill"
+            >
+              Oca
+            </text>
+          </g>
+
+          {/* Arrow from 62 straight into Meta 63 */}
+          <polygon
+            points="552,430 578,430 578,420 594,438 578,456 578,446 552,446"
+            fill="#2D6A4F"
+            stroke={ink}
+            strokeWidth="2.5"
+            strokeLinejoin="round"
+          />
+
+          {/* ── External SALIDA (0) Staging Zone right outside square 1 ── */}
+          <g>
+            <rect
+              x="66"
+              y="622"
+              width="196"
+              height="68"
+              rx="14"
+              fill={ink}
+              transform="translate(3,3)"
+            />
+            <rect
+              x="66"
+              y="622"
+              width="196"
+              height="68"
+              rx="14"
+              fill="#2D6A4F"
+              stroke={ink}
+              strokeWidth="3.2"
+            />
+            <text
+              x="164"
+              y="640"
+              textAnchor="middle"
+              fontFamily="Archivo Black, sans-serif"
+              fontSize="13"
+              fill="#FFFDF7"
+              letterSpacing="1"
+            >
+              SALIDA (POS. 0)
+            </text>
+            {/* Arrow pointing right into tile 1 */}
+            <polygon
+              points="266,646 294,646 294,638 314,654 294,670 294,662 266,662"
+              fill="#E9B44C"
+              stroke={ink}
+              strokeWidth="2.5"
+              strokeLinejoin="round"
+            />
+          </g>
+
+          {/* ── Player Tokens (0..63) ── */}
           {Object.entries(playersBySquare).map(([sqStr, group]) => {
-            const tile = tileMap[Number(sqStr)] || tileMap[1];
+            const pt = tileMap[Number(sqStr)] || tileMap[0];
             return group.map((p, idx) => {
               const { dx, dy } = getTokenOffset(idx, group.length);
               const isActive = p.id === activePlayerId;
-              const tokenSize = group.length > 2 ? 28 : 34;
+              const tokenSize = group.length > 2 ? 32 : 38;
               return (
                 <g
                   key={p.id}
                   style={{
-                    transform: `translate(${tile.cx + dx - tokenSize / 2}px, ${tile.cy + dy - tokenSize / 2}px)`,
-                    transition: 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1)',
+                    transform: `translate(${pt.cx + dx - tokenSize / 2}px, ${pt.cy + dy - tokenSize / 2 + (Number(sqStr) === 0 ? 12 : 0)}px)`,
+                    transition: 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
                   }}
                 >
                   {isActive && (
                     <circle
                       cx={tokenSize / 2}
                       cy={tokenSize / 2}
-                      r={tokenSize / 2 + 4}
+                      r={tokenSize / 2 + 5}
                       fill="none"
-                      stroke="#E9B44C"
-                      strokeWidth="3.5"
+                      stroke="#FFFDF7"
+                      strokeWidth="4"
                     />
                   )}
                   <circle
                     cx={tokenSize / 2 + 2}
                     cy={tokenSize / 2 + 2}
                     r={tokenSize / 2}
-                    fill="#1A1917"
+                    fill={ink}
                   />
                   <foreignObject x="0" y="0" width={tokenSize} height={tokenSize}>
                     <CharacterAvatar characterId={p.characterId} size={tokenSize} />

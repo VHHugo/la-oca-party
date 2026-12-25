@@ -46,75 +46,63 @@ if (fs.existsSync(distPath)) {
 }
 
 io.on('connection', (socket) => {
-  socket.on('room:create', (payload, cb) => {
-    const res = rooms.createRoom(socket, payload || {});
-    if (typeof cb === 'function') cb(res);
-  });
+  const safeHandle = (event, fn) => {
+    socket.on(event, (payload, cb) => {
+      try {
+        const res = fn(payload || {});
+        if (typeof cb === 'function') cb(res);
+      } catch (err) {
+        console.error(`[socket:${event}]`, err);
+        if (typeof cb === 'function') {
+          cb({ ok: false, error: err?.message || 'Error interno del servidor.' });
+        }
+      }
+    });
+  };
 
-  socket.on('room:join', (payload, cb) => {
-    const res = rooms.joinRoom(socket, payload || {});
-    if (typeof cb === 'function') cb(res);
-  });
+  safeHandle('room:create', (payload) => rooms.createRoom(socket, payload));
+  safeHandle('room:join', (payload) => rooms.joinRoom(socket, payload));
+  safeHandle('room:updateConfig', (payload) => rooms.updateConfig(socket, payload));
+  safeHandle('room:selectCharacter', (payload) => rooms.selectCharacter(socket, payload));
+  safeHandle('room:addBot', () => rooms.addBot(socket));
+  safeHandle('room:removeBot', (payload) => rooms.removeBot(socket, payload));
+  safeHandle('room:start', () => rooms.startGame(socket));
+  safeHandle('room:playAgain', () => rooms.playAgain(socket));
+  safeHandle('game:rollTurnOrder', () => rooms.handleTurnOrderRoll(socket));
+  safeHandle('game:roll', (payload) => rooms.handleRoll(socket, payload));
+  safeHandle('game:useItem', (payload) => rooms.useItem(socket, payload));
+  safeHandle('game:buyItem', () => rooms.buyItem(socket));
 
   socket.on('room:leave', () => {
-    rooms.leaveCurrentRoom(socket);
-  });
-
-  socket.on('room:updateConfig', (payload, cb) => {
-    const res = rooms.updateConfig(socket, payload || {});
-    if (typeof cb === 'function') cb(res);
-  });
-
-  socket.on('room:selectCharacter', (payload, cb) => {
-    const res = rooms.selectCharacter(socket, payload || {});
-    if (typeof cb === 'function') cb(res);
-  });
-
-  socket.on('room:addBot', (_payload, cb) => {
-    const res = rooms.addBot(socket);
-    if (typeof cb === 'function') cb(res);
-  });
-
-  socket.on('room:removeBot', (payload, cb) => {
-    const res = rooms.removeBot(socket, payload || {});
-    if (typeof cb === 'function') cb(res);
-  });
-
-  socket.on('room:start', (_payload, cb) => {
-    const res = rooms.startGame(socket);
-    if (typeof cb === 'function') cb(res);
-  });
-
-  socket.on('room:playAgain', (_payload, cb) => {
-    const res = rooms.playAgain(socket);
-    if (typeof cb === 'function') cb(res);
-  });
-
-  socket.on('game:roll', (payload, cb) => {
-    const res = rooms.handleRoll(socket, payload || {});
-    if (typeof cb === 'function') cb(res);
-  });
-
-  socket.on('game:useItem', (payload, cb) => {
-    const res = rooms.useItem(socket, payload || {});
-    if (typeof cb === 'function') cb(res);
-  });
-
-  socket.on('game:buyItem', (_payload, cb) => {
-    const res = rooms.buyItem(socket);
-    if (typeof cb === 'function') cb(res);
+    try {
+      rooms.leaveCurrentRoom(socket);
+    } catch (err) {
+      console.error('[socket:room:leave]', err);
+    }
   });
 
   socket.on('minigame:progress', (payload) => {
-    rooms.handleMinigameProgress(socket, payload || {});
+    try {
+      rooms.handleMinigameProgress(socket, payload || {});
+    } catch (err) {
+      console.error('[socket:minigame:progress]', err);
+    }
   });
 
   socket.on('minigame:submit', (payload) => {
-    rooms.handleMinigameSubmit(socket, payload || {});
+    try {
+      rooms.handleMinigameSubmit(socket, payload || {});
+    } catch (err) {
+      console.error('[socket:minigame:submit]', err);
+    }
   });
 
   socket.on('disconnect', () => {
-    rooms.leaveCurrentRoom(socket);
+    try {
+      rooms.leaveCurrentRoom(socket);
+    } catch (err) {
+      console.error('[socket:disconnect]', err);
+    }
   });
 });
 

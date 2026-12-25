@@ -364,9 +364,9 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
     }
   }
 
-  // Collision / Swap rule: if active ends on an occupied square (>1 and <63)
+  // Collision / Swap rule: if active ends on an occupied square (1..62)
   const finalPosition = active.position;
-  if (finalPosition > 1 && finalPosition < BOARD_SIZE) {
+  if (finalPosition >= 1 && finalPosition < BOARD_SIZE) {
     const occupant = players.find(
       (p) => p.id !== active.id && p.position === finalPosition
     );
@@ -606,5 +606,60 @@ export function computeMedals(players) {
       icon: 'goose',
       result: pickTop((p) => p.stats.ocasHit),
     },
+  };
+}
+
+/**
+ * Resolves initial turn order from a map of { [playerId]: 1..6 }.
+ * Sorted highest to lowest; ties are broken automatically with unique tieBreak rolls.
+ */
+export function resolveTurnOrder(players, rollsMap, rng = Math.random) {
+  const counts = {};
+  for (const p of players) {
+    const r = Number(rollsMap[p.id]) || 0;
+    counts[r] = (counts[r] || 0) + 1;
+  }
+
+  const usedTieBreaksByRoll = {};
+  const entries = players.map((p) => {
+    const roll = Number(rollsMap[p.id]) || 0;
+    const hadTie = counts[roll] > 1;
+    let tieBreak = 0;
+    if (hadTie) {
+      if (!usedTieBreaksByRoll[roll]) usedTieBreaksByRoll[roll] = new Set();
+      let candidate = Math.floor(rng() * 99) + 1;
+      let guard = 0;
+      while (usedTieBreaksByRoll[roll].has(candidate) && guard < 200) {
+        candidate = ((candidate + 1) % 99) + 1;
+        guard += 1;
+      }
+      usedTieBreaksByRoll[roll].add(candidate);
+      tieBreak = candidate;
+    }
+    return {
+      player: p,
+      roll,
+      tieBreak,
+      hadTie,
+    };
+  });
+
+  entries.sort((a, b) => {
+    if (b.roll !== a.roll) return b.roll - a.roll;
+    return b.tieBreak - a.tieBreak;
+  });
+
+  return {
+    orderedPlayers: entries.map((e) => e.player),
+    summary: entries.map((e, idx) => ({
+      rank: idx + 1,
+      playerId: e.player.id,
+      name: e.player.name,
+      characterId: e.player.characterId,
+      isBot: e.player.isBot,
+      roll: e.roll,
+      tieBreak: e.tieBreak,
+      hadTie: e.hadTie,
+    })),
   };
 }

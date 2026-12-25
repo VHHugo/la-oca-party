@@ -12,6 +12,7 @@ import {
   createPlayerStats,
   grantRandomItem,
   resolveMove,
+  resolveTurnOrder,
   rollDice,
 } from './gameEngine.js';
 import { MinigameManager } from './minigameManager.js';
@@ -58,7 +59,7 @@ export class RoomManager {
       isBot: false,
       connected: true,
       characterId: CHARACTERS[0].id,
-      position: 1,
+      position: 0,
       coins: 0,
       items: [],
       skipTurns: 0,
@@ -73,10 +74,11 @@ export class RoomManager {
       hostId: hostPlayer.id,
       mode: 'party', // 'classic' | 'party'
       maxPlayers: 4,
-      phase: 'lobby', // 'lobby' | 'playing' | 'minigame' | 'finished'
+      phase: 'lobby', // 'lobby' | 'turn_order' | 'playing' | 'minigame' | 'finished'
       round: 1,
       turnIndex: 0,
       players: [hostPlayer],
+      turnOrder: null,
       busy: false,
       lastRoll: null,
       lastEvent: null,
@@ -86,6 +88,7 @@ export class RoomManager {
       minigameManager: null,
       botTimer: null,
       turnTimer: null,
+      auxTimers: [],
     };
 
     this.rooms.set(code, room);
@@ -116,7 +119,7 @@ export class RoomManager {
       isBot: false,
       connected: true,
       characterId: getAvailableCharacterId(room),
-      position: 1,
+      position: 0,
       coins: 0,
       items: [],
       skipTurns: 0,
@@ -186,19 +189,22 @@ export class RoomManager {
       return { ok: false, error: 'La sala está llena.' };
     }
 
-    const usedNames = new Set(room.players.map((p) => p.name));
-    const botName = BOT_NAMES.find((n) => !usedNames.has(n)) || `Bot ${room.players.length}`;
+    const usedNames = new Set(
+      room.players.map((p) => p.name.replace(/\s*\(IA\)$/i, '').trim())
+    );
+    const botName =
+      BOT_NAMES.find((n) => !usedNames.has(n)) || `Bot ${room.players.length + 1}`;
     const charId = getAvailableCharacterId(room);
     if (!charId) return { ok: false, error: 'No hay personajes disponibles.' };
 
     room.players.push({
-      id: `bot-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      id: `bot-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
       socketId: null,
       name: `${botName} (IA)`,
       isBot: true,
       connected: true,
       characterId: charId,
-      position: 1,
+      position: 0,
       coins: 0,
       items: [],
       skipTurns: 0,
@@ -232,12 +238,12 @@ export class RoomManager {
       return { ok: false, error: 'Necesitas al menos 2 jugadores (o agrega un Bot).' };
     }
 
-    // Ensure every player has a unique character
+    // Ensure every player has a unique character and starts at position 0 (Salida)
     for (const p of room.players) {
       if (!p.characterId) {
         p.characterId = getAvailableCharacterId(room);
       }
-      p.position = 1;
+      p.position = 0;
       p.coins = room.mode === 'party' ? 4 : 0;
       p.items = [];
       p.skipTurns = 0;
@@ -247,20 +253,112 @@ export class RoomManager {
       p.stats = createPlayerStats();
     }
 
-    room.phase = 'playing';
+    this.clearRoomTimers(room);
+    room.phase = 'turn_order';
     room.round = 1;
     room.turnIndex = 0;
     room.busy = false;
     room.winnerId = null;
     room.medals = null;
     room.lastRoll = null;
+    room.turnOrder = {
+      rolls: {},
+      status: 'rolling',
+      resolvedOrder: null,
+    };
     room.lastEvent = {
-      type: 'start',
-      message: `¡Comienza la partida en modo ${room.mode === 'party' ? 'Party' : 'Clásico'}! Turno de ${room.players[0].name}.`,
+      type: 'turn_order',
+      message: '¡Tirada inicial! El número más alto empieza primero.',
     };
     this.emitRoomState(room);
-    this.prepareCurrentTurn(room);
+    this.scheduleBotTurnOrderRolls(room);
     return { ok: true };
+  }
+
+  scheduleBotTurnOrderRolls(room) {
+    if (room.phase !== 'turn_order' || !room.turnOrder) return;
+    let delayIdx = 0;
+    for (const p of room.players) {
+      if (p.isBot && room.turnOrder.rolls[p.id] === undefined) {
+        delayIdx += 1;
+        const delay = 450 + delayIdx * 360;
+        const t = setTimeout(() => {
+          this.recordTurnOrderRoll(room, p.id);
+        }, delay);
+        room.auxTimers.push(t);
+      }
+    }
+  }
+
+  handleTurnOrderRoll(socket) {
+    const room = this.getRoomForSocket(socket);
+    if (!room || room.phase !== 'turn_order' || !room.turnOrder) {
+      return { ok: false, error: 'No estás en la fase de orden de turno.' };
+    }
+    if (room.turnOrder.status !== 'rolling') {
+      return { ok: false, error: 'El orden ya fue definido.' };
+    }
+    const player = room.players.find((p) => p.id === socket.id);
+    if (!player) return { ok: false, error: 'Jugador no encontrado.' };
+    if (room.turnOrder.rolls[player.id] !== undefined) {
+      return { ok: false, error: 'Ya realizaste tu tirada inicial.' };
+    }
+    const val = this.recordTurnOrderRoll(room, player.id);
+    return { ok: true, value: val };
+  }
+
+  recordTurnOrderRoll(room, playerId) {
+    if (room.phase !== 'turn_order' || !room.turnOrder) return null;
+    if (room.turnOrder.status !== 'rolling') return null;
+    if (room.turnOrder.rolls[playerId] !== undefined) {
+      return room.turnOrder.rolls[playerId];
+    }
+
+    const player = room.players.find((p) => p.id === playerId);
+    if (!player) return null;
+
+    const value = Math.floor(Math.random() * 6) + 1;
+    room.turnOrder.rolls[playerId] = value;
+    room.lastEvent = {
+      type: 'turn_order_roll',
+      playerId,
+      message: `${player.name} sacó ${value} en la tirada de orden.`,
+    };
+    this.emitRoomState(room);
+
+    // Check if every player has rolled
+    const allRolled = room.players.every((p) => room.turnOrder.rolls[p.id] !== undefined);
+    if (allRolled) {
+      const { orderedPlayers, summary } = resolveTurnOrder(
+        room.players,
+        room.turnOrder.rolls
+      );
+      room.players = orderedPlayers;
+      room.turnOrder.status = 'resolved';
+      room.turnOrder.resolvedOrder = summary;
+      room.lastEvent = {
+        type: 'turn_order_resolved',
+        message: `Orden definido: ¡empieza ${room.players[0].name}!`,
+      };
+      this.emitRoomState(room);
+
+      const t = setTimeout(() => {
+        if (room.phase !== 'turn_order') return;
+        room.phase = 'playing';
+        room.round = 1;
+        room.turnIndex = 0;
+        room.busy = false;
+        room.lastEvent = {
+          type: 'start',
+          message: `¡Comienza la partida en modo ${room.mode === 'party' ? 'Party' : 'Clásico'}! Turno de ${room.players[0].name}.`,
+        };
+        this.emitRoomState(room);
+        this.prepareCurrentTurn(room);
+      }, 2200);
+      room.auxTimers.push(t);
+    }
+
+    return value;
   }
 
   playAgain(socket) {
@@ -274,13 +372,14 @@ export class RoomManager {
     room.phase = 'lobby';
     room.round = 1;
     room.turnIndex = 0;
+    room.turnOrder = null;
     room.busy = false;
     room.winnerId = null;
     room.medals = null;
     room.lastRoll = null;
     room.lastEvent = null;
     for (const p of room.players) {
-      p.position = 1;
+      p.position = 0;
       p.coins = 0;
       p.items = [];
       p.skipTurns = 0;
@@ -294,6 +393,7 @@ export class RoomManager {
   }
 
   clearRoomTimers(room) {
+    if (!room) return;
     if (room.botTimer) {
       clearTimeout(room.botTimer);
       room.botTimer = null;
@@ -301,6 +401,10 @@ export class RoomManager {
     if (room.turnTimer) {
       clearTimeout(room.turnTimer);
       room.turnTimer = null;
+    }
+    if (Array.isArray(room.auxTimers)) {
+      for (const t of room.auxTimers) clearTimeout(t);
+      room.auxTimers = [];
     }
   }
 
@@ -310,7 +414,7 @@ export class RoomManager {
 
   prepareCurrentTurn(room) {
     if (room.phase !== 'playing') return;
-    this.clearRoomTimers();
+    this.clearRoomTimers(room);
     const active = this.getActivePlayer(room);
     if (!active) return;
 
@@ -611,7 +715,9 @@ export class RoomManager {
         player.name = `${player.name} (IA)`;
       }
       const active = this.getActivePlayer(room);
-      if (active && active.id === player.id && room.phase === 'playing' && !room.busy) {
+      if (room.phase === 'turn_order' && room.turnOrder?.status === 'rolling') {
+        this.scheduleBotTurnOrderRolls(room);
+      } else if (active && active.id === player.id && room.phase === 'playing' && !room.busy) {
         this.prepareCurrentTurn(room);
       }
     }
@@ -640,6 +746,7 @@ export class RoomManager {
       phase: room.phase,
       round: room.round,
       turnIndex: room.turnIndex,
+      turnOrder: room.turnOrder,
       activePlayerId: this.getActivePlayer(room)?.id || null,
       busy: room.busy,
       lastRoll: room.lastRoll,

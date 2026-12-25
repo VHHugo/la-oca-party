@@ -190,7 +190,11 @@ export function GameScreen({
             >
               <div className="flex items-center gap-1">
                 <CharacterAvatar characterId={p.characterId} size={22} />
-                <span className="font-mono text-xs font-bold">{displayPositions?.[p.id] ?? p.position}</span>
+                <span className="font-mono text-xs font-bold">
+                  {(displayPositions?.[p.id] ?? p.position) === 0
+                    ? 'SAL'
+                    : displayPositions?.[p.id] ?? p.position}
+                </span>
               </div>
               <div className="text-[10px] font-bold truncate w-full leading-tight mt-0.5">{p.name}</div>
               {room.mode === 'party' && (

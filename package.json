@@ -10,6 +10,7 @@
     "dev:client": "npm --prefix client run dev",
     "build": "npm --prefix client run build",
     "start": "node server/index.js",
-    "test:engine": "node server/testEngine.js"
+    "test:engine": "node server/testEngine.js",
+    "test:e2e": "node server/testE2E.js"
   }
 }
