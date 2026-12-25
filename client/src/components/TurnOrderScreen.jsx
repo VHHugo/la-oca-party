@@ -10,8 +10,10 @@ export function TurnOrderScreen({
   onLeave,
   darkMode,
   onToggleTheme,
-  muted,
-  onToggleMute,
+  musicMuted,
+  onToggleMusic,
+  sfxMuted,
+  onToggleSfx,
 }) {
   const [rolling, setRolling] = useState(false);
   const [error, setError] = useState('');
@@ -71,20 +73,31 @@ export function TurnOrderScreen({
           SALA {room.code}
         </span>
 
-        <div className="flex gap-1.5">
+        <div className="flex gap-1">
           <button
             type="button"
-            onClick={onToggleMute}
+            onClick={onToggleMusic}
             className="board-btn px-2 py-1.5 rounded-lg text-xs"
             style={{ backgroundColor: 'var(--surface)' }}
+            aria-label="Música"
           >
-            {muted ? '🔇' : '🔊'}
+            {musicMuted ? '🔇' : '🎵'}
+          </button>
+          <button
+            type="button"
+            onClick={onToggleSfx}
+            className="board-btn px-2 py-1.5 rounded-lg text-xs"
+            style={{ backgroundColor: 'var(--surface)' }}
+            aria-label="Efectos"
+          >
+            {sfxMuted ? '🔕' : '🔊'}
           </button>
           <button
             type="button"
             onClick={onToggleTheme}
             className="board-btn px-2 py-1.5 rounded-lg text-xs"
             style={{ backgroundColor: 'var(--surface)' }}
+            aria-label="Tema"
           >
             {darkMode ? '☀️' : '🌙'}
           </button>

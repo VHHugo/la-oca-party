@@ -1,15 +1,15 @@
 import {
   BOARD_SIZE,
   OCAS,
-  PUENTES,
-  DADOS,
-  POSADA,
+  DADOS_SQUARES,
+  VENTA,
   POZO,
   LABERINTO,
   LABERINTO_TARGET,
   CARCEL,
   MUERTE,
   CHARACTER_MAP,
+  ITEMS,
   ITEM_IDS,
   MAX_ITEMS,
 } from './constants.js';
@@ -31,7 +31,6 @@ export function createPlayerStats() {
 export function rollDice(player, mode, options = {}, rng = Math.random) {
   const pick = (max) => Math.floor(rng() * max);
 
-  // Forced die (Dado Trucado) in Party mode
   if (mode === 'party' && options.forcedValue >= 1 && options.forcedValue <= 6) {
     const val = Math.floor(options.forcedValue);
     return {
@@ -42,7 +41,6 @@ export function rollDice(player, mode, options = {}, rng = Math.random) {
     };
   }
 
-  // Double die (Dado Doble) in Party mode
   if (mode === 'party' && options.useDoubleDice) {
     const character = CHARACTER_MAP[player.characterId];
     if (options.diceType === 'special' && character) {
@@ -65,7 +63,6 @@ export function rollDice(player, mode, options = {}, rng = Math.random) {
     };
   }
 
-  // Character special die in Party mode
   if (mode === 'party' && options.diceType === 'special') {
     const character = CHARACTER_MAP[player.characterId];
     if (character) {
@@ -79,7 +76,6 @@ export function rollDice(player, mode, options = {}, rng = Math.random) {
     }
   }
 
-  // Standard 1-6 die
   const val = pick(6) + 1;
   return {
     diceType: 'normal',
@@ -98,9 +94,32 @@ function consumeShield(player) {
   return false;
 }
 
+function walkFrom(start, count) {
+  const segSteps = [];
+  let cur = start;
+  let dir = 1;
+  for (let i = 0; i < count; i++) {
+    if (cur === BOARD_SIZE) dir = -1;
+    cur += dir;
+    segSteps.push(cur);
+  }
+  return { end: cur, bounced: start + count > BOARD_SIZE, segSteps };
+}
+
 /**
- * Resolves a move completely, mutating players in place (server is authoritative).
- * Returns structured steps and events so clients can animate smoothly.
+ * Resolves a move with exact traditional Mexican board rules:
+ * - Patos/Ocas (5,9,14,18,23,27,32,36,41,45,50,54,59): automatically advance
+ *   the SAME rollValue again (chaining if another Pato is hit). No extra roll.
+ * - Casilla 6 y 12: plain normal squares (no bridge jump).
+ * - Casilla 19 (La Venta): loses 1 turn.
+ * - Casillas 26 y 53 (Dados): roll again from that same square (no teleport).
+ * - Casillas 31 (El Pozo) y 52 (La Cárcel): connected indefinite trap!
+ *   Landing EXACTLY on 31 or 52 frees anyone trapped in EITHER 31 or 52,
+ *   and the new player becomes trapped there (unless saved by Escudo in Party).
+ * - Casilla 42 (El Laberinto): back to 39.
+ * - Casilla 58 (La Muerte): back to 1 (unless saved by Escudo in Party).
+ * - Party collision: swap with occupant. Classic: share squares freely.
+ * - Meta 63: exact roll; overshoot bounces back and resolves landed rule.
  */
 export function resolveMove(players, activePlayerId, rollValue, mode = 'classic') {
   const active = players.find((p) => p.id === activePlayerId);
@@ -109,6 +128,7 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
   const startPos = active.position;
   const steps = [];
   const walkSteps = [];
+  const walkSegments = [];
   const events = [];
   const swaps = [];
   let extraTurn = false;
@@ -129,6 +149,7 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
       startPos,
       steps: [],
       walkSteps: [],
+      walkSegments: [],
       specialJump: null,
       finalPosition: startPos,
       extraTurn: false,
@@ -139,44 +160,63 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
     };
   }
 
-  // Walk step-by-step with bounce-back at 63
-  let cur = startPos;
-  let dir = 1;
-  for (let i = 0; i < rollValue; i++) {
-    if (cur === BOARD_SIZE) dir = -1;
-    cur += dir;
-    steps.push(cur);
-    walkSteps.push(cur);
+  // Initial walk segment
+  const first = walkFrom(startPos, rollValue);
+  let landed = first.end;
+  steps.push(...first.segSteps);
+  walkSteps.push(...first.segSteps);
+  walkSegments.push({
+    kind: 'walk',
+    from: startPos,
+    to: landed,
+    steps: first.segSteps,
+    message: null,
+  });
 
-    // Passing or landing on the Well frees anyone trapped inside
-    if (cur === POZO && dir === 1) {
-      for (const other of players) {
-        if (other.id !== active.id && other.trappedInWell) {
-          other.trappedInWell = false;
-          other.wellTurnsLeft = 0;
-          events.push({
-            type: 'freed_well',
-            playerId: other.id,
-            rescuerId: active.id,
-            square: POZO,
-            message: `¡${active.name} pasó por el Pozo y liberó a ${other.name}!`,
-          });
-        }
-      }
-    }
-  }
-
-  const rawSum = startPos + rollValue;
-  const bounced = rawSum > BOARD_SIZE;
-  let landed = cur;
-
-  if (bounced) {
+  if (first.bounced) {
     events.push({
       type: 'bounce',
       playerId: active.id,
       square: landed,
-      message: `${active.name} se pasó de la Meta y rebotó a la casilla ${landed}.`,
+      message: `${active.name} se pasó de la Meta (63) y rebotó a la casilla ${landed}.`,
     });
+  }
+
+  // Pato / Oca chain: repeat the SAME rollValue advance until landing on a non-Pato (or 63)
+  let patoChains = 0;
+  while (landed !== BOARD_SIZE && OCAS.includes(landed) && patoChains < 10) {
+    patoChains += 1;
+    active.stats.ocasHit += 1;
+    const patoFrom = landed;
+    const repeat = walkFrom(patoFrom, rollValue);
+    landed = repeat.end;
+    steps.push(...repeat.segSteps);
+    walkSteps.push(...repeat.segSteps);
+
+    const patoMsg = `¡Pato (${patoFrom})! ${active.name} avanza ${rollValue} casilla${rollValue === 1 ? '' : 's'} más → ${landed}.`;
+    walkSegments.push({
+      kind: 'pato',
+      from: patoFrom,
+      to: landed,
+      steps: repeat.segSteps,
+      message: patoMsg,
+    });
+    events.push({
+      type: 'oca',
+      playerId: active.id,
+      from: patoFrom,
+      to: landed,
+      square: landed,
+      message: patoMsg,
+    });
+    if (repeat.bounced) {
+      events.push({
+        type: 'bounce',
+        playerId: active.id,
+        square: landed,
+        message: `${active.name} se pasó de la Meta (63) y rebotó a la casilla ${landed}.`,
+      });
+    }
   }
 
   active.position = landed;
@@ -194,6 +234,7 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
       startPos,
       steps,
       walkSteps,
+      walkSegments,
       specialJump: null,
       finalPosition: BOARD_SIZE,
       extraTurn: false,
@@ -204,134 +245,83 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
     };
   }
 
-  // Apply special square rules (single resolution of the landed square)
-  if (OCAS.includes(landed)) {
-    active.stats.ocasHit += 1;
-    const ocaIdx = OCAS.indexOf(landed);
-    extraTurn = true;
-    if (ocaIdx < OCAS.length - 1) {
-      const target = OCAS[ocaIdx + 1];
-      active.position = target;
-      steps.push(target);
-      // Check if jumping over the Well frees someone (e.g. 27 -> 32 passes 31)
-      if (landed < POZO && target > POZO) {
-        for (const other of players) {
-          if (other.id !== active.id && other.trappedInWell) {
-            other.trappedInWell = false;
-            other.wellTurnsLeft = 0;
-            events.push({
-              type: 'freed_well',
-              playerId: other.id,
-              rescuerId: active.id,
-              square: POZO,
-              message: `¡${active.name} sobrevoló el Pozo y liberó a ${other.name}!`,
-            });
-          }
-        }
-      }
-      events.push({
-        type: 'oca',
-        playerId: active.id,
-        from: landed,
-        to: target,
-        square: target,
-        message: `¡De oca a oca y tiro porque me toca! ${active.name}: ${landed} → ${target}.`,
-      });
-      specialJump = {
-        type: 'oca',
-        from: landed,
-        to: target,
-        message: `¡De oca a oca! ${landed} → ${target}`,
-      };
-    } else {
-      // Oca 59: stays on 59 and rolls again
-      events.push({
-        type: 'oca',
-        playerId: active.id,
-        from: landed,
-        to: landed,
-        square: landed,
-        message: `¡Oca 59! ${active.name} vuelve a tirar.`,
-      });
-    }
-  } else if (PUENTES[landed] !== undefined) {
-    const target = PUENTES[landed];
-    active.position = target;
-    steps.push(target);
-    extraTurn = true;
-    events.push({
-      type: 'puente',
-      playerId: active.id,
-      from: landed,
-      to: target,
-      square: target,
-      message: `¡De puente a puente! ${active.name}: ${landed} → ${target} y vuelve a tirar.`,
-    });
-    specialJump = {
-      type: 'puente',
-      from: landed,
-      to: target,
-      message: `¡De puente a puente! ${landed} → ${target}`,
-    };
-  } else if (DADOS[landed] !== undefined) {
-    const target = DADOS[landed];
-    active.position = target;
-    steps.push(target);
+  // Final square rules (6 and 12 are normal squares!)
+  if (DADOS_SQUARES.includes(landed)) {
     extraTurn = true;
     events.push({
       type: 'dados',
       playerId: active.id,
-      from: landed,
-      to: target,
-      square: target,
-      message: `¡De dado a dado! ${active.name}: ${landed} → ${target} y vuelve a tirar.`,
+      square: landed,
+      message: `¡Dados (${landed})! ${active.name} vuelve a tirar desde la casilla ${landed}.`,
     });
-    specialJump = {
-      type: 'dados',
-      from: landed,
-      to: target,
-      message: `¡De dado a dado! ${landed} → ${target}`,
-    };
-  } else if (landed === POSADA) {
+  } else if (landed === VENTA) {
     active.skipTurns += 1;
     active.stats.badLuckCount += 1;
     events.push({
-      type: 'posada',
+      type: 'venta',
       playerId: active.id,
-      square: POSADA,
-      message: `${active.name} cayó en La Posada (19) y pierde 1 turno.`,
+      square: VENTA,
+      message: `${active.name} cayó en La Venta (19) y pierde 1 turno.`,
     });
-  } else if (landed === POZO) {
+  } else if (landed === POZO || landed === CARCEL) {
+    const isWell = landed === POZO;
+    const placeName = isWell ? 'El Pozo (31)' : 'La Cárcel (52)';
+
+    // Connected rescue: landing on 31 OR 52 frees anyone trapped in EITHER 31 OR 52!
+    for (const other of players) {
+      if (other.id !== active.id && (other.trappedInWell || other.trappedInJail)) {
+        const wasInWell = other.trappedInWell;
+        other.trappedInWell = false;
+        other.trappedInJail = false;
+        other.wellTurnsLeft = 0;
+        other.jailTurnsLeft = 0;
+        const fromPlace = wasInWell ? 'El Pozo (31)' : 'La Cárcel (52)';
+        events.push({
+          type: wasInWell ? 'freed_well' : 'freed_jail',
+          playerId: other.id,
+          rescuerId: active.id,
+          square: landed,
+          message: `¡Rescate! ${active.name} cayó en ${placeName} y liberó a ${other.name} de ${fromPlace}.`,
+        });
+      }
+    }
+
     if (mode === 'party' && consumeShield(active)) {
       shieldUsed = true;
       events.push({
         type: 'shield_saved',
         playerId: active.id,
-        square: POZO,
-        message: `¡${active.name} usó su Escudo y se salvó del Pozo (31)!`,
+        square: landed,
+        message: `¡${active.name} usó su Escudo y se salvó de ${placeName}!`,
       });
     } else {
-      active.trappedInWell = true;
-      active.wellTurnsLeft = 2;
+      if (isWell) {
+        active.trappedInWell = true;
+        active.trappedInJail = false;
+      } else {
+        active.trappedInJail = true;
+        active.trappedInWell = false;
+      }
       active.stats.badLuckCount += 1;
       events.push({
-        type: 'pozo',
+        type: isWell ? 'pozo' : 'carcel',
         playerId: active.id,
-        square: POZO,
-        message: `${active.name} cayó en El Pozo (31). Atrapado hasta que alguien pase o 2 turnos.`,
+        square: landed,
+        message: `${active.name} cayó en ${placeName}. ¡Atrapado hasta que alguien caiga en el Pozo (31) o La Cárcel (52)!`,
       });
     }
   } else if (landed === LABERINTO) {
     active.position = LABERINTO_TARGET;
     steps.push(LABERINTO_TARGET);
     active.stats.badLuckCount += 1;
+    const msg = `${active.name} se perdió en El Laberinto (42) y retrocede a la ${LABERINTO_TARGET}.`;
     events.push({
       type: 'laberinto',
       playerId: active.id,
       from: LABERINTO,
       to: LABERINTO_TARGET,
       square: LABERINTO_TARGET,
-      message: `${active.name} se perdió en El Laberinto (42) y retrocede a la ${LABERINTO_TARGET}.`,
+      message: msg,
     });
     specialJump = {
       type: 'laberinto',
@@ -339,38 +329,6 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
       to: LABERINTO_TARGET,
       message: `¡El Laberinto! ${LABERINTO} → ${LABERINTO_TARGET}`,
     };
-  } else if (landed === CARCEL) {
-    // Free anyone already trapped in jail
-    for (const other of players) {
-      if (other.id !== active.id && other.jailTurnsLeft > 0) {
-        other.jailTurnsLeft = 0;
-        events.push({
-          type: 'freed_jail',
-          playerId: other.id,
-          rescuerId: active.id,
-          square: CARCEL,
-          message: `¡${active.name} cayó en La Cárcel y liberó a ${other.name}!`,
-        });
-      }
-    }
-    if (mode === 'party' && consumeShield(active)) {
-      shieldUsed = true;
-      events.push({
-        type: 'shield_saved',
-        playerId: active.id,
-        square: CARCEL,
-        message: `¡${active.name} usó su Escudo y evitó La Cárcel (52)!`,
-      });
-    } else {
-      active.jailTurnsLeft = 2;
-      active.stats.badLuckCount += 1;
-      events.push({
-        type: 'carcel',
-        playerId: active.id,
-        square: CARCEL,
-        message: `${active.name} cayó en La Cárcel (52) y pierde 2 turnos.`,
-      });
-    }
   } else if (landed === MUERTE) {
     if (mode === 'party' && consumeShield(active)) {
       shieldUsed = true;
@@ -401,7 +359,7 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
     }
   }
 
-  // Collision / Swap rule: ONLY in Party mode! In Classic mode, multiple players share squares.
+  // Collision / Swap rule: ONLY in Party mode! In Classic mode, players share squares.
   const finalPosition = active.position;
   if (mode === 'party' && finalPosition >= 1 && finalPosition < BOARD_SIZE) {
     const occupant = players.find(
@@ -409,13 +367,9 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
     );
     if (occupant) {
       occupant.position = startPos;
-      // Moving someone off Pozo or Cárcel clears their trap state
-      if (finalPosition === POZO && occupant.trappedInWell) {
+      if (occupant.trappedInWell || occupant.trappedInJail) {
         occupant.trappedInWell = false;
-        occupant.wellTurnsLeft = 0;
-      }
-      if (finalPosition === CARCEL && occupant.jailTurnsLeft > 0) {
-        occupant.jailTurnsLeft = 0;
+        occupant.trappedInJail = false;
       }
       occupant.stats.badLuckCount += 1;
       swaps.push({
@@ -448,6 +402,7 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
     startPos,
     steps,
     walkSteps,
+    walkSegments,
     specialJump,
     finalPosition,
     extraTurn,
@@ -459,43 +414,32 @@ export function resolveMove(players, activePlayerId, rollValue, mode = 'classic'
 }
 
 /**
- * Checks whether a player must skip their turn due to Posada, Pozo or Cárcel.
- * Returns null if they can play, or a skip event object if skipped.
+ * Checks whether a player must skip their turn due to La Venta, El Pozo or La Cárcel.
+ * Pozo (31) and Cárcel (52) are INDEFINITE until another player lands on 31 or 52.
  */
 export function checkTurnPenalty(player) {
   if (player.trappedInWell) {
-    player.wellTurnsLeft -= 1;
-    if (player.wellTurnsLeft <= 0) {
-      player.trappedInWell = false;
-      player.wellTurnsLeft = 0;
-      return {
-        type: 'well_escaped',
-        skipped: false,
-        message: `${player.name} logró salir de El Pozo tras 2 turnos.`,
-      };
-    }
     return {
       type: 'well_wait',
       skipped: true,
-      message: `${player.name} sigue atrapado en El Pozo (${player.wellTurnsLeft} turno restante).`,
+      message: `${player.name} sigue atrapado en El Pozo (31). Espera a que alguien caiga en 31 o 52.`,
     };
   }
 
-  if (player.jailTurnsLeft > 0) {
-    player.jailTurnsLeft -= 1;
+  if (player.trappedInJail) {
     return {
       type: 'jail_wait',
       skipped: true,
-      message: `${player.name} cumple condena en La Cárcel (${player.jailTurnsLeft} turno${player.jailTurnsLeft === 1 ? '' : 's'} restante).`,
+      message: `${player.name} sigue atrapado en La Cárcel (52). Espera a que alguien caiga en 31 o 52.`,
     };
   }
 
   if (player.skipTurns > 0) {
     player.skipTurns -= 1;
     return {
-      type: 'posada_wait',
+      type: 'venta_wait',
       skipped: true,
-      message: `${player.name} descansa un turno en La Posada.`,
+      message: `${player.name} descansa este turno en La Venta (19).`,
     };
   }
 
@@ -516,10 +460,9 @@ export function applyTrampa(players, activePlayerId) {
   leader.position = to;
   if (from === POZO && leader.trappedInWell) {
     leader.trappedInWell = false;
-    leader.wellTurnsLeft = 0;
   }
-  if (from === CARCEL && leader.jailTurnsLeft > 0) {
-    leader.jailTurnsLeft = 0;
+  if (from === CARCEL && leader.trappedInJail) {
+    leader.trappedInJail = false;
   }
   leader.stats.badLuckCount += 1;
   return {
@@ -533,12 +476,11 @@ export function applyTrampa(players, activePlayerId) {
 }
 
 /**
- * Grants a random item if the player has room (< MAX_ITEMS).
+ * Grants a specific or random item if the player has room (< MAX_ITEMS).
  */
 export function grantRandomItem(player, rng = Math.random) {
   if (player.items.length >= MAX_ITEMS) return null;
   const pool = ITEM_IDS.filter((id) => {
-    // Avoid duplicating passive escudo if they already have one
     if (id === 'escudo' && player.items.includes('escudo')) return false;
     return true;
   });
@@ -548,10 +490,11 @@ export function grantRandomItem(player, rng = Math.random) {
 }
 
 /**
- * Smart Bot decision for board turn in Classic or Party mode.
+ * Fair Bot decision for board turn in Classic or Party mode (max 1 item per turn).
  */
 export function chooseBotTurnAction(player, players, mode) {
   const action = {
+    buyItem: null,
     useItem: null,
     forcedValue: null,
     useDoubleDice: false,
@@ -560,15 +503,29 @@ export function chooseBotTurnAction(player, players, mode) {
 
   if (mode !== 'party') return action;
 
+  // Decide optional purchase based on new economy prices (5, 6, 7, 9)
+  if (player.items.length < MAX_ITEMS && Math.random() < 0.35) {
+    if (player.coins >= ITEMS.dado_trucado.cost && player.position >= 48) {
+      action.buyItem = 'dado_trucado';
+    } else if (player.coins >= ITEMS.escudo.cost && !player.items.includes('escudo') && player.position >= 25) {
+      action.buyItem = 'escudo';
+    } else if (player.coins >= ITEMS.trampa.cost) {
+      action.buyItem = 'trampa';
+    }
+  }
+
   const leader = [...players].sort((a, b) => b.position - a.position)[0];
 
-  // Use Trampa if an opponent is leading far ahead
-  if (player.items.includes('trampa') && leader && leader.id !== player.id && leader.position >= player.position + 4) {
+  if (
+    player.items.includes('trampa') &&
+    leader &&
+    leader.id !== player.id &&
+    leader.position >= player.position + 6
+  ) {
     action.useItem = 'trampa';
     return action;
   }
 
-  // Use Dado Trucado if 1..6 lands on 63, Oca, Puente, or Dado
   if (player.items.includes('dado_trucado')) {
     const winningRoll = BOARD_SIZE - player.position;
     if (winningRoll >= 1 && winningRoll <= 6) {
@@ -576,7 +533,7 @@ export function chooseBotTurnAction(player, players, mode) {
       action.forcedValue = winningRoll;
       return action;
     }
-    const goodTargets = [...OCAS, 6, 12, 26];
+    const goodTargets = [...DADOS_SQUARES, ...OCAS];
     for (let v = 6; v >= 1; v--) {
       if (goodTargets.includes(player.position + v)) {
         action.useItem = 'dado_trucado';
@@ -586,34 +543,20 @@ export function chooseBotTurnAction(player, players, mode) {
     }
   }
 
-  // Use Dado Doble if far from finish line
-  if (player.items.includes('dado_doble') && player.position <= 45) {
+  if (player.items.includes('dado_doble') && player.position <= 40) {
     action.useItem = 'dado_doble';
     action.useDoubleDice = true;
     return action;
   }
 
-  // Pick normal vs special die
   const character = CHARACTER_MAP[player.characterId];
-  if (character) {
-    const avg = character.specialDice.reduce((s, x) => s + x, 0) / 6;
-    if (player.position <= 55 && avg > 3.55) {
-      action.diceType = 'special';
-    } else if (player.position >= 57) {
-      // Near finish, prefer special die if it has lots of small values, otherwise normal
-      const maxSpecial = Math.max(...character.specialDice);
-      action.diceType = maxSpecial <= 4 ? 'special' : 'normal';
-    } else if (Math.random() < 0.45) {
-      action.diceType = 'special';
-    }
+  if (character && Math.random() < 0.4) {
+    action.diceType = 'special';
   }
 
   return action;
 }
 
-/**
- * Computes Party surprise medals at game end.
- */
 export function computeMedals(players) {
   if (!players || players.length === 0) return {};
 
@@ -641,17 +584,13 @@ export function computeMedals(players) {
       result: pickTop((p) => p.stats.badLuckCount),
     },
     mostOcas: {
-      title: 'Más Ocas',
+      title: 'Más Patos',
       icon: 'goose',
       result: pickTop((p) => p.stats.ocasHit),
     },
   };
 }
 
-/**
- * Resolves initial turn order from a map of { [playerId]: 1..6 }.
- * Sorted highest to lowest; ties are broken automatically with unique tieBreak rolls.
- */
 export function resolveTurnOrder(players, rollsMap, rng = Math.random) {
   const counts = {};
   for (const p of players) {
@@ -675,12 +614,7 @@ export function resolveTurnOrder(players, rollsMap, rng = Math.random) {
       usedTieBreaksByRoll[roll].add(candidate);
       tieBreak = candidate;
     }
-    return {
-      player: p,
-      roll,
-      tieBreak,
-      hadTie,
-    };
+    return { player: p, roll, tieBreak, hadTie };
   });
 
   entries.sort((a, b) => {

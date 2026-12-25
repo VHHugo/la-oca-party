@@ -3,22 +3,34 @@ import { sound } from '../../utils/sound.js';
 
 /**
  * 3. Salta la Cuerda (Ritmo)
- * Accelerating spinning rope on Canvas; tap at bottom arc to jump!
+ * Tracks exact jump count + combo with real-time live progress.
  */
-export function SaltaCuerda({ onProgress, onSubmit }) {
+export function SaltaCuerda({ minigameState, onProgress, onSubmit }) {
   const canvasRef = useRef(null);
+  const submittedRef = useRef(false);
   const stateRef = useRef({
     angle: 0,
-    speed: 2.3,
+    speed: 2.2,
     jumpY: 0,
     vy: 0,
-    score: 0,
+    jumps: 0,
     combo: 0,
     lastHitCycle: -1,
     stunTimer: 0,
-    status: '¡Toca para saltar!',
+    status: '¡Toca cuando la cuerda baje!',
   });
-  const [hud, setHud] = useState({ score: 0, combo: 0, status: '¡Toca para saltar!' });
+  const [hud, setHud] = useState({ jumps: 0, combo: 0, status: '¡Toca cuando la cuerda baje!' });
+
+  const sendFinal = () => {
+    if (submittedRef.current) return;
+    submittedRef.current = true;
+    const j = stateRef.current.jumps;
+    onSubmit({
+      score: j,
+      metricText: `${j} saltos`,
+      progress: Math.min(1, j / 10),
+    });
+  };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -37,8 +49,7 @@ export function SaltaCuerda({ onProgress, onSubmit }) {
       const groundY = h * 0.72;
       const cx = w / 2;
 
-      // Update physics
-      st.speed = Math.min(6.4, st.speed + dt * 0.19);
+      st.speed = Math.min(6.0, st.speed + dt * 0.16);
       const prevAngle = st.angle;
       st.angle += st.speed * dt;
 
@@ -53,31 +64,32 @@ export function SaltaCuerda({ onProgress, onSubmit }) {
         }
       }
 
-      // Check rope crossing bottom (angle crosses PI/2 mod 2PI)
       const cycle = Math.floor((st.angle - Math.PI * 0.5) / (Math.PI * 2));
       const prevCycle = Math.floor((prevAngle - Math.PI * 0.5) / (Math.PI * 2));
       if (cycle > prevCycle && cycle !== st.lastHitCycle) {
         st.lastHitCycle = cycle;
-        if (st.jumpY > 22 && st.stunTimer <= 0) {
+        if (st.jumpY > 20 && st.stunTimer <= 0) {
+          st.jumps += 1;
           st.combo += 1;
-          st.score += 10 + Math.min(10, st.combo);
           st.status = `¡SALTO! x${st.combo}`;
           sound.playSuccess();
-          onProgress(st.score);
+          onProgress({
+            score: st.jumps,
+            metricText: `${st.jumps} saltos`,
+            progress: Math.min(1, st.jumps / 10),
+          });
         } else {
           st.combo = 0;
-          st.stunTimer = 0.55;
+          st.stunTimer = 0.5;
           st.status = '¡TROPIEZO!';
           sound.playError();
         }
-        setHud({ score: st.score, combo: st.combo, status: st.status });
+        setHud({ jumps: st.jumps, combo: st.combo, status: st.status });
       }
 
-      // Draw background
       ctx.fillStyle = '#F5F0E6';
       ctx.fillRect(0, 0, w, h);
 
-      // Floor strip
       ctx.fillStyle = '#E9B44C';
       ctx.fillRect(0, groundY, w, h - groundY);
       ctx.strokeStyle = '#1A1917';
@@ -87,11 +99,9 @@ export function SaltaCuerda({ onProgress, onSubmit }) {
       ctx.lineTo(w, groundY);
       ctx.stroke();
 
-      // Target timing bar
       const ropeY = groundY - 40 + Math.sin(st.angle) * 86;
       const inFront = Math.cos(st.angle) > 0;
 
-      // Rope behind player
       if (!inFront) {
         ctx.strokeStyle = '#C84B31';
         ctx.lineWidth = 7;
@@ -101,7 +111,6 @@ export function SaltaCuerda({ onProgress, onSubmit }) {
         ctx.stroke();
       }
 
-      // Player shadow
       const shadowScale = Math.max(0.4, 1 - st.jumpY / 110);
       ctx.fillStyle = '#1A1917';
       ctx.globalAlpha = 0.25;
@@ -110,7 +119,6 @@ export function SaltaCuerda({ onProgress, onSubmit }) {
       ctx.fill();
       ctx.globalAlpha = 1;
 
-      // Player token
       const py = groundY - 28 - st.jumpY;
       ctx.fillStyle = st.stunTimer > 0 ? '#C84B31' : '#2A9D8F';
       ctx.strokeStyle = '#1A1917';
@@ -119,14 +127,12 @@ export function SaltaCuerda({ onProgress, onSubmit }) {
       ctx.arc(cx, py, 24, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      // Eyes
       ctx.fillStyle = '#FFFDF7';
       ctx.beginPath();
       ctx.arc(cx - 7, py - 4, 4, 0, Math.PI * 2);
       ctx.arc(cx + 7, py - 4, 4, 0, Math.PI * 2);
       ctx.fill();
 
-      // Rope in front of player
       if (inFront) {
         ctx.strokeStyle = '#C84B31';
         ctx.lineWidth = 8;
@@ -136,30 +142,37 @@ export function SaltaCuerda({ onProgress, onSubmit }) {
         ctx.stroke();
       }
 
-      // Side holders
       ctx.fillStyle = '#1A1917';
       ctx.fillRect(14, groundY - 54, 14, 54);
       ctx.fillRect(w - 28, groundY - 54, 14, 54);
 
-      // Rhythm indicator dot
-      const nearBottom = Math.abs(Math.sin(st.angle) - 1) < 0.25;
+      const nearBottom = Math.abs(Math.sin(st.angle) - 1) < 0.28;
       ctx.fillStyle = nearBottom ? '#2D6A4F' : '#EAE2D2';
       ctx.strokeStyle = '#1A1917';
       ctx.lineWidth = 2.5;
       ctx.beginPath();
-      ctx.arc(cx, 34, 14, 0, Math.PI * 2);
+      ctx.arc(cx, 34, 15, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+      ctx.fillStyle = nearBottom ? '#FFFDF7' : '#1A1917';
+      ctx.font = 'bold 9px Space Mono, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(nearBottom ? '¡YA!' : '…', cx, 38);
 
       rafId = requestAnimationFrame(loop);
     };
 
     rafId = requestAnimationFrame(loop);
+
+    const msLeft = minigameState.endsAt ? Math.max(400, minigameState.endsAt - Date.now() - 250) : 19000;
+    const endTimer = setTimeout(sendFinal, msLeft);
+
     return () => {
       cancelAnimationFrame(rafId);
-      onSubmit(stateRef.current.score);
+      clearTimeout(endTimer);
+      sendFinal();
     };
-  }, [onProgress, onSubmit]);
+  }, []);
 
   const handleJump = () => {
     const st = stateRef.current;
@@ -170,16 +183,13 @@ export function SaltaCuerda({ onProgress, onSubmit }) {
   };
 
   return (
-    <div
-      className="w-full h-full flex flex-col gap-2 touch-game-area"
-      onPointerDown={handleJump}
-    >
+    <div className="w-full h-full flex flex-col gap-2 touch-game-area" onPointerDown={handleJump}>
       <div className="flex justify-between font-mono text-xs font-bold px-1">
-        <span>PTS: {hud.score}</span>
+        <span>SALTOS: {hud.jumps}</span>
         <span>{hud.status}</span>
       </div>
       <div className="flex-1 min-h-0 rounded-2xl border-[3px] border-[#1A1917] shadow-[3px_3px_0px_#1A1917] overflow-hidden bg-[#F5F0E6]">
-        <canvas ref={canvasRef} width={360} height={380} className="w-full h-full block" />
+        <canvas ref={canvasRef} width={360} height={360} className="w-full h-full block" />
       </div>
       <button
         type="button"

@@ -3,7 +3,7 @@ import { sound } from '../../utils/sound.js';
 
 /**
  * 2. Simón Bandera (Fintas)
- * Two buttons (Rojo/Azul): obey real signals, ignore fake-outs (fintas).
+ * Counts exact correct actions (obey real signals, dodge fake-outs).
  */
 export function SimonBandera({ minigameState, onProgress, onSubmit }) {
   const prompts = minigameState.payload?.prompts || [];
@@ -13,6 +13,17 @@ export function SimonBandera({ minigameState, onProgress, onSubmit }) {
   const [finished, setFinished] = useState(false);
   const actedRef = useRef(false);
   const scoreRef = useRef(0);
+  const submittedRef = useRef(false);
+
+  const sendFinal = () => {
+    if (submittedRef.current) return;
+    submittedRef.current = true;
+    onSubmit({
+      score: scoreRef.current,
+      metricText: `${scoreRef.current} aciertos`,
+      progress: prompts.length ? scoreRef.current / prompts.length : 0,
+    });
+  };
 
   const current = prompts[index] || null;
 
@@ -20,7 +31,7 @@ export function SimonBandera({ minigameState, onProgress, onSubmit }) {
     if (finished) return;
     if (!current) {
       setFinished(true);
-      onSubmit(scoreRef.current);
+      sendFinal();
       return;
     }
 
@@ -28,42 +39,49 @@ export function SimonBandera({ minigameState, onProgress, onSubmit }) {
     setFeedback('');
 
     const timer = setTimeout(() => {
-      // Did not tap
       if (!actedRef.current && current.isFake) {
-        scoreRef.current += 10;
+        scoreRef.current += 1;
         setScore(scoreRef.current);
-        onProgress(scoreRef.current);
-        setFeedback('¡Bien esquivada!');
+        onProgress({
+          score: scoreRef.current,
+          metricText: `${scoreRef.current} aciertos`,
+          progress: scoreRef.current / prompts.length,
+        });
+        setFeedback('¡Bien esquivada! +1');
         sound.playSuccess();
       }
       setIndex((prev) => prev + 1);
-    }, current.displayMs || 1100);
+    }, current.displayMs || 1150);
 
     return () => clearTimeout(timer);
-  }, [index, current, finished, onProgress, onSubmit]);
+  }, [index, current, finished]);
+
+  useEffect(() => {
+    return () => sendFinal();
+  }, []);
 
   const handlePress = (color) => {
     if (finished || !current || actedRef.current) return;
     actedRef.current = true;
     if (current.isFake) {
-      scoreRef.current = Math.max(0, scoreRef.current - 10);
-      setScore(scoreRef.current);
-      onProgress(scoreRef.current);
-      setFeedback('¡FINTA! −10');
+      scoreRef.current = Math.max(0, scoreRef.current - 1);
+      setFeedback('¡FINTA! −1');
       sound.playError();
     } else if (color === current.color) {
-      scoreRef.current += 12;
-      setScore(scoreRef.current);
-      onProgress(scoreRef.current);
-      setFeedback('¡EXACTO! +12');
+      scoreRef.current += 1;
+      setFeedback('¡BIEN! +1');
       sound.playSuccess();
     } else {
-      scoreRef.current = Math.max(0, scoreRef.current - 8);
-      setScore(scoreRef.current);
-      onProgress(scoreRef.current);
-      setFeedback('¡EQUIVOCADO! −8');
+      scoreRef.current = Math.max(0, scoreRef.current - 1);
+      setFeedback('¡ERROR! −1');
       sound.playError();
     }
+    setScore(scoreRef.current);
+    onProgress({
+      score: scoreRef.current,
+      metricText: `${scoreRef.current} aciertos`,
+      progress: prompts.length ? scoreRef.current / prompts.length : 0,
+    });
     setTimeout(() => setIndex((prev) => prev + 1), 180);
   };
 
@@ -82,20 +100,26 @@ export function SimonBandera({ minigameState, onProgress, onSubmit }) {
       >
         {current ? (
           <>
-            <span className="hard-badge px-3 py-1 rounded font-mono text-xs font-bold mb-3" style={{ backgroundColor: current.isFake ? '#1A1917' : '#E9B44C', color: current.isFake ? '#FFFDF7' : '#1A1917' }}>
-              {current.isFake ? '⚠ ¡FINTA!' : 'SEÑAL REAL'} · {index + 1}/{prompts.length}
+            <span
+              className="hard-badge px-3 py-1 rounded font-mono text-xs font-bold mb-3"
+              style={{
+                backgroundColor: current.isFake ? '#1A1917' : '#E9B44C',
+                color: current.isFake ? '#FFFDF7' : '#1A1917',
+              }}
+            >
+              {current.isFake ? '⚠ ¡FINTA! NO TOQUES' : 'ORDEN REAL'} · {index + 1}/{prompts.length}
             </span>
             <div className="font-poster text-4xl leading-none">{current.label}</div>
             <div className="font-mono text-sm font-bold mt-4 h-5">{feedback}</div>
           </>
         ) : (
-          <div className="font-poster text-3xl">¡FIN! {score} pts</div>
+          <div className="font-poster text-3xl">¡FIN! {score} aciertos</div>
         )}
       </div>
 
       <div className="flex items-center justify-between font-mono text-xs font-bold px-1">
-        <span>PUNTOS: {score}</span>
-        <span>NO caigas en fintas</span>
+        <span>ACIERTOS: {score}</span>
+        <span>Si dice FINTA, NO toques</span>
       </div>
 
       <div className="grid grid-cols-2 gap-3">

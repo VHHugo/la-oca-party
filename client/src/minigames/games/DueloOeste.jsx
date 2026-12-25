@@ -1,45 +1,66 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { sound } from '../../utils/sound.js';
 
 /**
  * 1. Duelo del Oeste (Reflejos)
- * Wait for "¡YA!" signal and tap first. Early tap penalizes!
+ * Wait for "¡YA!" and tap fastest. Reports exact reaction ms.
  */
 export function DueloOeste({ minigameState, onSubmit }) {
   const [stage, setStage] = useState('wait'); // wait | go | early | done
-  const [goTime, setGoTime] = useState(null);
   const [reactionMs, setReactionMs] = useState(null);
+  const goTimeRef = useRef(null);
+  const submittedRef = useRef(false);
+
+  const sendFinal = (payload) => {
+    if (submittedRef.current) return;
+    submittedRef.current = true;
+    onSubmit(payload);
+  };
 
   useEffect(() => {
     const delay = minigameState.payload?.goDelayMs || 3500;
     const t = setTimeout(() => {
       setStage((prev) => {
         if (prev === 'wait') {
-          setGoTime(performance.now());
+          goTimeRef.current = performance.now();
           sound.playGoSignal();
           return 'go';
         }
         return prev;
       });
     }, delay);
-    return () => clearTimeout(t);
-  }, [minigameState.payload]);
+
+    // Ensure non-tappers submit before server closes game
+    const left = minigameState.endsAt ? Math.max(400, minigameState.endsAt - Date.now() - 250) : 14000;
+    const safety = setTimeout(() => {
+      sendFinal({ score: 0, metricText: 'Sin reacción', progress: 0 });
+    }, left);
+
+    return () => {
+      clearTimeout(t);
+      clearTimeout(safety);
+    };
+  }, [minigameState.payload, minigameState.endsAt]);
 
   const handleTap = () => {
     if (stage === 'early' || stage === 'done') return;
     if (stage === 'wait') {
       setStage('early');
       sound.playError();
-      onSubmit(100, { early: true });
+      sendFinal({ score: 0, metricText: '¡Se adelantó!', progress: 0 });
       return;
     }
     if (stage === 'go') {
-      const ms = Math.max(80, Math.round(performance.now() - goTime));
+      const ms = Math.max(60, Math.round(performance.now() - (goTimeRef.current || performance.now())));
       setReactionMs(ms);
       setStage('done');
       sound.playSuccess();
-      const score = Math.max(200, 1200 - ms);
-      onSubmit(score, { reactionMs: ms });
+      const score = Math.max(100, 1500 - ms);
+      sendFinal({
+        score,
+        metricText: `${ms} ms`,
+        progress: Math.max(0.2, Math.min(1, (1000 - ms) / 800)),
+      });
     }
   };
 
@@ -77,8 +98,8 @@ export function DueloOeste({ minigameState, onSubmit }) {
           : stage === 'go'
             ? '¡TOCA LA PANTALLA AHORA!'
             : stage === 'early'
-              ? 'Te adelantaste (100 pts)'
-              : '¡Buen reflejo! Esperando rivales…'}
+              ? 'Te adelantaste (0 pts)'
+              : 'Resultado enviado · Esperando rivales…'}
       </p>
     </button>
   );

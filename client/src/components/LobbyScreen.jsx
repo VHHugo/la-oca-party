@@ -14,8 +14,10 @@ export function LobbyScreen({
   onLeave,
   darkMode,
   onToggleTheme,
-  muted,
-  onToggleMute,
+  musicMuted,
+  onToggleMusic,
+  sfxMuted,
+  onToggleSfx,
 }) {
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
@@ -82,20 +84,31 @@ export function LobbyScreen({
           <span className="font-mono text-[10px] font-bold">{copied ? '✓' : 'COPIAR'}</span>
         </button>
 
-        <div className="flex gap-1.5">
+        <div className="flex gap-1">
           <button
             type="button"
-            onClick={onToggleMute}
+            onClick={onToggleMusic}
             className="board-btn px-2 py-1.5 rounded-lg text-xs"
             style={{ backgroundColor: 'var(--surface)' }}
+            aria-label="Música"
           >
-            {muted ? '🔇' : '🔊'}
+            {musicMuted ? '🔇' : '🎵'}
+          </button>
+          <button
+            type="button"
+            onClick={onToggleSfx}
+            className="board-btn px-2 py-1.5 rounded-lg text-xs"
+            style={{ backgroundColor: 'var(--surface)' }}
+            aria-label="Efectos"
+          >
+            {sfxMuted ? '🔕' : '🔊'}
           </button>
           <button
             type="button"
             onClick={onToggleTheme}
             className="board-btn px-2 py-1.5 rounded-lg text-xs"
             style={{ backgroundColor: 'var(--surface)' }}
+            aria-label="Tema"
           >
             {darkMode ? '☀️' : '🌙'}
           </button>

@@ -22,7 +22,6 @@ function getTemplatePoints(shape) {
       }
     }
   } else {
-    // Stylized Oca/duck silhouette loop
     const outline = [
       { x: 100, y: 230 },
       { x: 220, y: 230 },
@@ -48,13 +47,14 @@ function getTemplatePoints(shape) {
 
 /**
  * 6. Corta la Figura (Precisión)
- * Finger-trace the outline of a star or oca; scored by precision & coverage %.
+ * Reports exact decimal percentage (e.g., 78.4%) with live updates.
  */
 export function CortaFigura({ minigameState, onProgress, onSubmit }) {
   const shape = minigameState.payload?.shape || 'star';
   const template = useMemo(() => getTemplatePoints(shape), [shape]);
   const canvasRef = useRef(null);
   const drawnRef = useRef([]);
+  const submittedRef = useRef(false);
   const [accuracy, setAccuracy] = useState(0);
   const [done, setDone] = useState(false);
 
@@ -83,7 +83,20 @@ export function CortaFigura({ minigameState, onProgress, onSubmit }) {
       if (hit) covered += 1;
     }
     const coverage = covered / template.length;
-    return Math.round((precision * 0.55 + coverage * 0.45) * 100);
+    return Number(((precision * 0.55 + coverage * 0.45) * 100).toFixed(1));
+  };
+
+  const sendFinal = () => {
+    if (submittedRef.current) return;
+    submittedRef.current = true;
+    const acc = computeAccuracy(drawnRef.current);
+    setAccuracy(acc);
+    setDone(true);
+    onSubmit({
+      score: acc,
+      metricText: `${acc.toFixed(1)}%`,
+      progress: acc / 100,
+    });
   };
 
   useEffect(() => {
@@ -94,7 +107,6 @@ export function CortaFigura({ minigameState, onProgress, onSubmit }) {
       ctx.fillStyle = '#F5F0E6';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-      // Dashed template guide
       ctx.save();
       ctx.strokeStyle = '#C84B31';
       ctx.lineWidth = 10;
@@ -105,7 +117,6 @@ export function CortaFigura({ minigameState, onProgress, onSubmit }) {
       ctx.stroke();
       ctx.restore();
 
-      // User stroke
       const pts = drawnRef.current;
       if (pts.length > 1) {
         ctx.strokeStyle = '#1A1917';
@@ -119,6 +130,13 @@ export function CortaFigura({ minigameState, onProgress, onSubmit }) {
     };
     drawScene();
     canvas._redraw = drawScene;
+
+    const msLeft = minigameState.endsAt ? Math.max(400, minigameState.endsAt - Date.now() - 250) : 14000;
+    const endTimer = setTimeout(sendFinal, msLeft);
+    return () => {
+      clearTimeout(endTimer);
+      sendFinal();
+    };
   }, [template]);
 
   const addPoint = (e) => {
@@ -133,17 +151,18 @@ export function CortaFigura({ minigameState, onProgress, onSubmit }) {
     if (drawnRef.current.length % 4 === 0) {
       const acc = computeAccuracy(drawnRef.current);
       setAccuracy(acc);
-      onProgress(acc);
+      onProgress({
+        score: acc,
+        metricText: `${acc.toFixed(1)}%`,
+        progress: acc / 100,
+      });
     }
   };
 
   const handleFinish = () => {
     if (done) return;
-    const acc = computeAccuracy(drawnRef.current);
-    setAccuracy(acc);
-    setDone(true);
     sound.playSuccess();
-    onSubmit(acc);
+    sendFinal();
   };
 
   const handleClear = () => {
@@ -158,14 +177,14 @@ export function CortaFigura({ minigameState, onProgress, onSubmit }) {
     <div className="w-full h-full flex flex-col gap-2 touch-game-area">
       <div className="flex justify-between font-mono text-xs font-bold px-1">
         <span>FIGURA: {shape === 'star' ? 'ESTRELLA' : 'OCA'}</span>
-        <span>PRECISIÓN: {accuracy}%</span>
+        <span>PRECISIÓN: {accuracy.toFixed(1)}%</span>
       </div>
       <div
         className="flex-1 min-h-0 rounded-2xl border-[3px] border-[#1A1917] shadow-[3px_3px_0px_#1A1917] overflow-hidden"
         onPointerDown={addPoint}
         onPointerMove={(e) => (e.buttons > 0 || e.pointerType === 'touch' ? addPoint(e) : null)}
       >
-        <canvas ref={canvasRef} width={320} height={330} className="w-full h-full block" />
+        <canvas ref={canvasRef} width={320} height={320} className="w-full h-full block" />
       </div>
       <div className="grid grid-cols-2 gap-2">
         <button
@@ -184,7 +203,7 @@ export function CortaFigura({ minigameState, onProgress, onSubmit }) {
           className="board-btn py-3 rounded-xl font-poster text-sm text-[#FFFDF7]"
           style={{ backgroundColor: '#2D6A4F' }}
         >
-          {done ? `ENVIADO (${accuracy}%)` : '¡LISTO!'}
+          {done ? `ENVIADO (${accuracy.toFixed(1)}%)` : '¡LISTO!'}
         </button>
       </div>
     </div>

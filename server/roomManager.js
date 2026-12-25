@@ -1,7 +1,6 @@
 import {
   BOT_NAMES,
   CHARACTERS,
-  ITEM_SHOP_COST,
   ITEMS,
   MAX_ITEMS,
 } from './constants.js';
@@ -70,6 +69,7 @@ export class RoomManager {
       items: [],
       skipTurns: 0,
       trappedInWell: false,
+      trappedInJail: false,
       wellTurnsLeft: 0,
       jailTurnsLeft: 0,
       stats: createPlayerStats(),
@@ -86,6 +86,7 @@ export class RoomManager {
       players: [hostPlayer],
       turnOrder: null,
       busy: false,
+      itemUsedThisTurn: false,
       lastRoll: null,
       lastEvent: null,
       winnerId: null,
@@ -136,6 +137,7 @@ export class RoomManager {
       items: [],
       skipTurns: 0,
       trappedInWell: false,
+      trappedInJail: false,
       wellTurnsLeft: 0,
       jailTurnsLeft: 0,
       stats: createPlayerStats(),
@@ -261,6 +263,7 @@ export class RoomManager {
       items: [],
       skipTurns: 0,
       trappedInWell: false,
+      trappedInJail: false,
       wellTurnsLeft: 0,
       jailTurnsLeft: 0,
       stats: createPlayerStats(),
@@ -296,10 +299,11 @@ export class RoomManager {
         p.characterId = getAvailableCharacterId(room);
       }
       p.position = 0;
-      p.coins = room.mode === 'party' ? 4 : 0;
+      p.coins = room.mode === 'party' ? 2 : 0;
       p.items = [];
       p.skipTurns = 0;
       p.trappedInWell = false;
+      p.trappedInJail = false;
       p.wellTurnsLeft = 0;
       p.jailTurnsLeft = 0;
       p.stats = createPlayerStats();
@@ -493,6 +497,7 @@ export class RoomManager {
       p.items = [];
       p.skipTurns = 0;
       p.trappedInWell = false;
+      p.trappedInJail = false;
       p.wellTurnsLeft = 0;
       p.jailTurnsLeft = 0;
       p.stats = createPlayerStats();
@@ -575,6 +580,7 @@ export class RoomManager {
     room.busy = false;
     room.busyStartedAt = 0;
     room.busyExpectedUntil = 0;
+    room.itemUsedThisTurn = false;
     room.turnStartedAt = Date.now();
 
     const active = this.getActivePlayer(room);
@@ -634,26 +640,26 @@ export class RoomManager {
 
     const plan = chooseBotTurnAction(bot, room.players, room.mode);
 
-    // Optional buy item if bot has plenty of coins
-    if (
-      room.mode === 'party' &&
-      bot.coins >= ITEM_SHOP_COST &&
-      bot.items.length < MAX_ITEMS &&
-      Math.random() < 0.45
-    ) {
-      bot.coins -= ITEM_SHOP_COST;
-      const bought = grantRandomItem(bot);
-      if (bought) {
-        room.lastEvent = {
+    // Optional shop buy for bot using exact new item prices
+    if (room.mode === 'party' && plan.buyItem && bot.items.length < MAX_ITEMS) {
+      const def = ITEMS[plan.buyItem];
+      if (def && bot.coins >= def.cost && !(plan.buyItem === 'escudo' && bot.items.includes('escudo'))) {
+        bot.coins -= def.cost;
+        bot.items.push(plan.buyItem);
+        const ev = {
           type: 'shop',
           playerId: bot.id,
-          message: `${bot.name} compró un comodín por ${ITEM_SHOP_COST} monedas.`,
+          item: plan.buyItem,
+          message: `${bot.name} compró ${def.name} por ${def.cost} monedas.`,
         };
+        room.lastEvent = ev;
+        this.io.to(room.code).emit('game:event', ev);
         this.emitRoomState(room);
       }
     }
 
     if (plan.useItem === 'trampa') {
+      room.itemUsedThisTurn = true;
       this.consumeItem(bot, 'trampa');
       const res = applyTrampa(room.players, bot.id);
       if (res) {
@@ -674,12 +680,14 @@ export class RoomManager {
     }
 
     if (plan.useItem === 'dado_trucado') {
+      room.itemUsedThisTurn = true;
       this.consumeItem(bot, 'dado_trucado');
       this.performRoll(room, bot, { forcedValue: plan.forcedValue });
       return;
     }
 
     if (plan.useItem === 'dado_doble') {
+      room.itemUsedThisTurn = true;
       this.consumeItem(bot, 'dado_doble');
       this.performRoll(room, bot, { useDoubleDice: true, diceType: plan.diceType });
       return;
@@ -695,7 +703,7 @@ export class RoomManager {
     return true;
   }
 
-  buyItem(socket) {
+  buyItem(socket, { itemId } = {}) {
     const room = this.getRoomForSocket(socket);
     if (!room || room.phase !== 'playing' || room.busy || room.waitingForBoard) {
       return { ok: false, error: 'Espera tu turno.' };
@@ -705,26 +713,34 @@ export class RoomManager {
     if (!active || active.id !== socket.id) {
       return { ok: false, error: 'No es tu turno.' };
     }
-    if (active.coins < ITEM_SHOP_COST) {
-      return { ok: false, error: `Necesitas ${ITEM_SHOP_COST} monedas.` };
-    }
     if (active.items.length >= MAX_ITEMS) {
       return { ok: false, error: `Ya tienes el máximo de ${MAX_ITEMS} comodines.` };
     }
 
-    active.coins -= ITEM_SHOP_COST;
-    const item = grantRandomItem(active);
-    const itemName = ITEMS[item]?.name || item;
+    const chosenId = itemId && ITEMS[itemId] ? itemId : null;
+    if (!chosenId) {
+      return { ok: false, error: 'Elige un comodín de la tienda.' };
+    }
+    const def = ITEMS[chosenId];
+    if (chosenId === 'escudo' && active.items.includes('escudo')) {
+      return { ok: false, error: 'Ya llevas un Escudo.' };
+    }
+    if (active.coins < def.cost) {
+      return { ok: false, error: `Necesitas ${def.cost} monedas para ${def.name}.` };
+    }
+
+    active.coins -= def.cost;
+    active.items.push(chosenId);
     const ev = {
       type: 'shop',
       playerId: active.id,
-      item,
-      message: `${active.name} consiguió ${itemName} por ${ITEM_SHOP_COST} monedas.`,
+      item: chosenId,
+      message: `${active.name} compró ${def.name} por ${def.cost} monedas.`,
     };
     room.lastEvent = ev;
     this.io.to(room.code).emit('game:event', ev);
     this.emitRoomState(room);
-    return { ok: true, item };
+    return { ok: true, item: chosenId };
   }
 
   useItem(socket, { itemId, forcedValue, diceType }) {
@@ -737,6 +753,9 @@ export class RoomManager {
     if (!active || active.id !== socket.id) {
       return { ok: false, error: 'No es tu turno.' };
     }
+    if (room.itemUsedThisTurn) {
+      return { ok: false, error: 'Solo puedes usar máximo 1 comodín por turno.' };
+    }
     if (!active.items.includes(itemId)) {
       return { ok: false, error: 'No tienes ese comodín.' };
     }
@@ -746,6 +765,7 @@ export class RoomManager {
     }
 
     if (itemId === 'trampa') {
+      room.itemUsedThisTurn = true;
       this.consumeItem(active, 'trampa');
       const res = applyTrampa(room.players, active.id);
       if (res) {
@@ -757,6 +777,7 @@ export class RoomManager {
     }
 
     if (itemId === 'dado_doble') {
+      room.itemUsedThisTurn = true;
       this.consumeItem(active, 'dado_doble');
       const ev = {
         type: 'dado_doble',
@@ -774,6 +795,7 @@ export class RoomManager {
       if (!Number.isInteger(val) || val < 1 || val > 6) {
         return { ok: false, error: 'Elige un número del 1 al 6.' };
       }
+      room.itemUsedThisTurn = true;
       this.consumeItem(active, 'dado_trucado');
       const ev = {
         type: 'dado_trucado',
@@ -823,11 +845,12 @@ export class RoomManager {
     });
     this.emitRoomState(room);
 
-    // Match enjoyable client choreography:
-    //   800ms dice spin + 600ms reveal + 220ms/walkStep + optional (500ms pause + 450ms jump) + 450ms settle
+    // Include pato chain pauses (600ms each) + 220ms/step + optional special jump (Laberinto/Muerte)
     const walkCount = resolution.walkSteps?.length ?? resolution.steps.length;
+    const patoCount = (resolution.walkSegments || []).filter((s) => s.kind === 'pato').length;
     const hasSpecial = Boolean(resolution.specialJump);
-    const normalAnimMs = 1400 + walkCount * 220 + (hasSpecial ? 950 : 0) + 450;
+    const normalAnimMs =
+      1400 + walkCount * 220 + patoCount * 600 + (hasSpecial ? 950 : 0) + 500;
     const animMs = scaledMs(normalAnimMs, 25);
     room.busyExpectedUntil = Date.now() + animMs;
 
@@ -899,11 +922,15 @@ export class RoomManager {
         room.phase = 'playing';
         const top = results?.[0];
         if (top) {
-          const itemLabel = top.itemWon ? ` + ${ITEMS[top.itemWon]?.name || top.itemWon}` : '';
+          const tiedWinners = (results || []).filter((r) => r.rank === 1);
+          const winnerNames = tiedWinners.map((w) => w.name).join(' y ');
           const prizeEv = {
             type: 'minigame_prize',
             playerId: top.playerId,
-            message: `¡${top.name} ganó el minijuego! (+${top.coinsWon} monedas${itemLabel})`,
+            message:
+              tiedWinners.length > 1
+                ? `¡Empate! ${winnerNames} ganaron (+${top.coinsWon} monedas)`
+                : `¡${top.name} ganó el minijuego! (+${top.coinsWon} monedas · ${top.metricText})`,
           };
           room.lastEvent = prizeEv;
           this.io.to(room.code).emit('game:event', prizeEv);
@@ -920,16 +947,16 @@ export class RoomManager {
     room.minigameManager.start(forcedMinigameId);
   }
 
-  handleMinigameProgress(socket, { score }) {
+  handleMinigameProgress(socket, payload = {}) {
     const room = this.getRoomForSocket(socket);
     if (!room || !room.minigameManager) return;
-    room.minigameManager.updateProgress(socket.id, score);
+    room.minigameManager.updateProgress(socket.id, payload);
   }
 
-  handleMinigameSubmit(socket, { score, meta }) {
+  handleMinigameSubmit(socket, payload = {}) {
     const room = this.getRoomForSocket(socket);
     if (!room || !room.minigameManager) return;
-    room.minigameManager.submitScore(socket.id, score, meta);
+    room.minigameManager.submitScore(socket.id, payload);
   }
 
   leaveCurrentRoom(socket) {
@@ -990,6 +1017,7 @@ export class RoomManager {
       turnOrder: room.turnOrder,
       activePlayerId: this.getActivePlayer(room)?.id || null,
       busy: room.busy,
+      itemUsedThisTurn: Boolean(room.itemUsedThisTurn),
       waitingForBoard: Boolean(room.waitingForBoard),
       lastRoll: room.lastRoll,
       lastEvent: room.lastEvent,
@@ -1006,6 +1034,7 @@ export class RoomManager {
         items: p.items,
         skipTurns: p.skipTurns,
         trappedInWell: p.trappedInWell,
+        trappedInJail: p.trappedInJail,
         wellTurnsLeft: p.wellTurnsLeft,
         jailTurnsLeft: p.jailTurnsLeft,
         stats: p.stats,

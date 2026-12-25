@@ -3,13 +3,25 @@ import { sound } from '../../utils/sound.js';
 
 /**
  * 9. Atrapa la Oca (Puntería)
- * 3x3 whack-a-mole grid: tap Ocas (+10), avoid Calaveras (-15).
+ * Tracks exact points and ocas caught.
  */
 export function AtrapaOca({ minigameState, onProgress, onSubmit }) {
   const spawns = minigameState.payload?.spawns || [];
   const [activeCells, setActiveCells] = useState({});
-  const [score, setScore] = useState(0);
+  const [hud, setHud] = useState({ score: 0, ocas: 0 });
   const scoreRef = useRef(0);
+  const ocasRef = useRef(0);
+  const submittedRef = useRef(false);
+
+  const sendFinal = () => {
+    if (submittedRef.current) return;
+    submittedRef.current = true;
+    onSubmit({
+      score: scoreRef.current,
+      metricText: `${scoreRef.current} pts (${ocasRef.current} ocas)`,
+      progress: Math.min(1, scoreRef.current / 140),
+    });
+  };
 
   useEffect(() => {
     const timers = [];
@@ -28,17 +40,21 @@ export function AtrapaOca({ minigameState, onProgress, onSubmit }) {
                 delete copy[sp.cell];
                 return copy;
               });
-            }, sp.lifeMs || 950)
+            }, sp.lifeMs || 1000)
           );
         }, sp.t)
       );
     }
 
+    const msLeft = minigameState.endsAt ? Math.max(400, minigameState.endsAt - Date.now() - 250) : 17000;
+    const endTimer = setTimeout(sendFinal, msLeft);
+
     return () => {
       timers.forEach(clearTimeout);
-      onSubmit(scoreRef.current);
+      clearTimeout(endTimer);
+      sendFinal();
     };
-  }, [spawns, onSubmit]);
+  }, [spawns]);
 
   const handleTap = (cellIdx) => {
     const item = activeCells[cellIdx];
@@ -46,13 +62,18 @@ export function AtrapaOca({ minigameState, onProgress, onSubmit }) {
 
     if (item.kind === 'oca') {
       scoreRef.current += 10;
+      ocasRef.current += 1;
       sound.playSuccess();
     } else {
       scoreRef.current = Math.max(0, scoreRef.current - 15);
       sound.playError();
     }
-    setScore(scoreRef.current);
-    onProgress(scoreRef.current);
+    setHud({ score: scoreRef.current, ocas: ocasRef.current });
+    onProgress({
+      score: scoreRef.current,
+      metricText: `${scoreRef.current} pts (${ocasRef.current} ocas)`,
+      progress: Math.min(1, scoreRef.current / 140),
+    });
 
     setActiveCells((prev) => {
       const copy = { ...prev };
@@ -62,9 +83,9 @@ export function AtrapaOca({ minigameState, onProgress, onSubmit }) {
   };
 
   return (
-    <div className="w-full h-full flex flex-col gap-3 touch-game-area">
+    <div className="w-full h-full flex flex-col gap-2.5 touch-game-area">
       <div className="flex justify-between font-mono text-xs font-bold px-1">
-        <span>PUNTOS: {score}</span>
+        <span>PTS: {hud.score} ({hud.ocas} 🦆)</span>
         <span>🦆 +10 · 💀 −15</span>
       </div>
 

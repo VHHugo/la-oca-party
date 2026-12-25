@@ -1,18 +1,53 @@
-const MUTE_KEY = 'la_oca_party_muted';
+const SFX_MUTE_KEY = 'la_oca_party_sfx_muted';
+const MUSIC_MUTE_KEY = 'la_oca_party_music_muted';
+
+// Festive Mexican marimba-inspired melodies (Hz, 0 = rest)
+const BOARD_MELODY = [
+  523.25, 0, 659.25, 783.99, 659.25, 0, 587.33, 523.25,
+  440.0, 0, 523.25, 659.25, 587.33, 0, 0, 0,
+  587.33, 0, 698.46, 880.0, 783.99, 0, 659.25, 587.33,
+  523.25, 659.25, 587.33, 493.88, 523.25, 0, 0, 0,
+];
+const BOARD_BASS = [
+  261.63, 0, 196.0, 0, 261.63, 0, 196.0, 0,
+  220.0, 0, 164.81, 0, 220.0, 0, 196.0, 0,
+  293.66, 0, 220.0, 0, 246.94, 0, 196.0, 0,
+  261.63, 0, 196.0, 0, 261.63, 0, 0, 0,
+];
+
+const MINIGAME_MELODY = [
+  523.25, 659.25, 783.99, 1046.5, 783.99, 659.25, 783.99, 0,
+  698.46, 880.0, 1046.5, 880.0, 698.46, 587.33, 659.25, 0,
+  587.33, 739.99, 880.0, 1174.66, 880.0, 739.99, 783.99, 0,
+  1046.5, 880.0, 783.99, 659.25, 523.25, 659.25, 523.25, 0,
+];
+const MINIGAME_BASS = [
+  261.63, 0, 261.63, 0, 329.63, 0, 261.63, 0,
+  293.66, 0, 293.66, 0, 349.23, 0, 293.66, 0,
+  293.66, 0, 293.66, 0, 392.0, 0, 293.66, 0,
+  261.63, 0, 196.0, 0, 261.63, 0, 196.0, 0,
+];
 
 class RetroSoundEngine {
   constructor() {
     this.ctx = null;
-    this.muted = false;
+    this.unlocked = false;
+    this.sfxMuted = false;
+    this.musicMuted = false;
+    this.track = 'board';
+    this.stepIdx = 0;
+    this.musicTimer = null;
+
     try {
-      this.muted = localStorage.getItem(MUTE_KEY) === '1';
+      this.sfxMuted = localStorage.getItem(SFX_MUTE_KEY) === '1';
+      this.musicMuted = localStorage.getItem(MUSIC_MUTE_KEY) === '1';
     } catch {
-      this.muted = false;
+      this.sfxMuted = false;
+      this.musicMuted = false;
     }
   }
 
   ensureContext() {
-    if (this.muted) return null;
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return null;
@@ -24,24 +59,134 @@ class RetroSoundEngine {
     return this.ctx;
   }
 
+  /** Must be triggered from first user pointer/key gesture on mobile browsers. */
+  unlock() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    this.unlocked = true;
+    if (!this.musicMuted && !this.musicTimer) {
+      this.startMusicLoop();
+    }
+  }
+
   isMuted() {
-    return this.muted;
+    return this.sfxMuted;
+  }
+
+  isSfxMuted() {
+    return this.sfxMuted;
+  }
+
+  isMusicMuted() {
+    return this.musicMuted;
   }
 
   toggleMute() {
-    this.muted = !this.muted;
+    return this.toggleSfx();
+  }
+
+  toggleSfx() {
+    this.sfxMuted = !this.sfxMuted;
     try {
-      localStorage.setItem(MUTE_KEY, this.muted ? '1' : '0');
+      localStorage.setItem(SFX_MUTE_KEY, this.sfxMuted ? '1' : '0');
     } catch {
-      // ignore storage errors
+      // ignore
     }
-    if (!this.muted) {
+    if (!this.sfxMuted) {
+      this.unlock();
       this.playClick();
     }
-    return this.muted;
+    return this.sfxMuted;
+  }
+
+  toggleMusic() {
+    this.musicMuted = !this.musicMuted;
+    try {
+      localStorage.setItem(MUSIC_MUTE_KEY, this.musicMuted ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    if (this.musicMuted) {
+      this.stopMusicLoop();
+    } else {
+      this.unlock();
+      this.startMusicLoop();
+    }
+    return this.musicMuted;
+  }
+
+  setMusicTrack(track) {
+    if (this.track === track) return;
+    this.track = track === 'minigame' ? 'minigame' : 'board';
+    this.stepIdx = 0;
+    if (this.musicTimer) {
+      this.stopMusicLoop();
+      if (!this.musicMuted && this.unlocked) {
+        this.startMusicLoop();
+      }
+    }
+  }
+
+  startMusicLoop() {
+    if (this.musicTimer || this.musicMuted) return;
+    const isMg = this.track === 'minigame';
+    const intervalMs = isMg ? 175 : 270;
+
+    const tick = () => {
+      if (this.musicMuted || !this.ctx || this.ctx.state !== 'running') return;
+      const mel = isMg ? MINIGAME_MELODY : BOARD_MELODY;
+      const bass = isMg ? MINIGAME_BASS : BOARD_BASS;
+      const i = this.stepIdx % mel.length;
+      this.stepIdx = (this.stepIdx + 1) % mel.length;
+
+      const mFreq = mel[i];
+      if (mFreq > 0) {
+        // Warm woody marimba-style tone
+        this.rawTone(
+          mFreq,
+          isMg ? 0.14 : 0.21,
+          isMg ? 'triangle' : 'sine',
+          isMg ? 0.036 : 0.032
+        );
+        if (isMg) {
+          this.rawTone(mFreq * 2, 0.06, 'square', 0.008);
+        }
+      }
+      const bFreq = bass[i];
+      if (bFreq > 0) {
+        this.rawTone(bFreq, isMg ? 0.16 : 0.24, 'triangle', isMg ? 0.026 : 0.022);
+      }
+    };
+
+    this.musicTimer = setInterval(tick, intervalMs);
+  }
+
+  stopMusicLoop() {
+    if (this.musicTimer) {
+      clearInterval(this.musicTimer);
+      this.musicTimer = null;
+    }
+  }
+
+  rawTone(freq, duration = 0.1, type = 'sine', gainVal = 0.03) {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(gainVal, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + duration + 0.02);
   }
 
   tone(freq, duration = 0.09, type = 'square', gainVal = 0.08, delay = 0, endFreq = null) {
+    if (this.sfxMuted) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime + delay;

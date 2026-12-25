@@ -20,7 +20,8 @@ export default function App() {
   const [hoppingPlayer, setHoppingPlayer] = useState(null);
   const [isSpecialJumpAnim, setIsSpecialJumpAnim] = useState(false);
   const [boardReady, setBoardReady] = useState(isBoardImageReady());
-  const [muted, setMuted] = useState(sound.isMuted());
+  const [sfxMuted, setSfxMuted] = useState(sound.isSfxMuted());
+  const [musicMuted, setMusicMuted] = useState(sound.isMusicMuted());
   const [darkMode, setDarkMode] = useState(() => {
     try {
       return localStorage.getItem('la_oca_theme') === 'dark';
@@ -52,7 +53,27 @@ export default function App() {
     setRolling(val);
   };
 
-  // Preload & decode board image immediately on app startup (Home / Lobby)
+  // Unlock mobile Web Audio API on first user gesture
+  useEffect(() => {
+    const unlockOnce = () => {
+      sound.unlock();
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('keydown', unlockOnce);
+    };
+    window.addEventListener('pointerdown', unlockOnce, { passive: true });
+    window.addEventListener('keydown', unlockOnce, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('keydown', unlockOnce);
+    };
+  }, []);
+
+  // Switch background music track automatically between Board and Minigame
+  useEffect(() => {
+    sound.setMusicTrack(room?.phase === 'minigame' ? 'minigame' : 'board');
+  }, [room?.phase]);
+
+  // Preload & decode board image immediately on app startup
   useEffect(() => {
     preloadBoardImage().then(() => setBoardReady(true));
   }, []);
@@ -102,7 +123,6 @@ export default function App() {
     const onRoomState = (nextRoom) => {
       roomRef.current = nextRoom;
       setRoom(nextRoom);
-      // Sync display positions whenever not actively stepping/animating
       if (!rollingRef.current) {
         const map = {};
         for (const p of nextRoom.players) {
@@ -130,7 +150,7 @@ export default function App() {
         [playerId]: resolution.startPos,
       }));
 
-      // 1) Dice spin (~800ms)
+      // 1) Dice spin (0 -> 800ms)
       const randomFaces = () =>
         Array.from({ length: dieCount }, () => Math.floor(Math.random() * 6) + 1);
 
@@ -142,8 +162,6 @@ export default function App() {
         diceType: roll.diceType,
         values: randomFaces(),
         total: null,
-        label: roll.label || '',
-        banner: null,
       });
 
       spinIntervalRef.current = setInterval(() => {
@@ -166,30 +184,33 @@ export default function App() {
         if (types.includes('win')) {
           sound.playWinFanfare();
           const winEv = evList.find((e) => e.type === 'win');
-          showEventPopup('win', winEv?.message, 2200);
+          showEventPopup('win', winEv?.message, 2300);
         } else if (types.includes('swap')) {
           sound.playSwap();
           const swapEv = evList.find((e) => e.type === 'swap');
-          showEventPopup('swap', swapEv?.message, 2100);
+          showEventPopup('swap', swapEv?.message, 2200);
         } else if (types.includes('shield_saved')) {
           sound.playShield();
           const shEv = evList.find((e) => e.type === 'shield_saved');
-          showEventPopup('shield_saved', shEv?.message, 2000);
+          showEventPopup('shield_saved', shEv?.message, 2100);
+        } else if (types.includes('freed_well') || types.includes('freed_jail')) {
+          sound.playSuccess();
+          const fEv = evList.find((e) => e.type === 'freed_well' || e.type === 'freed_jail');
+          showEventPopup(fEv.type, fEv.message, 2100);
         } else if (
-          types.includes('posada') ||
+          types.includes('venta') ||
           types.includes('pozo') ||
           types.includes('carcel')
         ) {
           sound.playBadSquare();
-          const badEv = evList.find((e) => ['posada', 'pozo', 'carcel'].includes(e.type));
-          showEventPopup(badEv.type, badEv.message, 2000);
-        } else if (types.includes('freed_well') || types.includes('freed_jail')) {
-          sound.playSuccess();
-          const fEv = evList.find((e) => e.type === 'freed_well' || e.type === 'freed_jail');
-          showEventPopup(fEv.type, fEv.message, 1900);
+          const badEv = evList.find((e) => ['venta', 'pozo', 'carcel'].includes(e.type));
+          showEventPopup(badEv.type, badEv.message, 2100);
+        } else if (types.includes('dados')) {
+          sound.playBridge();
+          const dEv = evList.find((e) => e.type === 'dados');
+          showEventPopup('dados', dEv.message, 1900);
         }
 
-        // Sync final position + swaps (and server authoritative positions)
         setDisplayPositions((prev) => {
           const copy = { ...prev, [playerId]: resolution.finalPosition };
           if (resolution.swaps && resolution.swaps.length > 0) {
@@ -201,7 +222,7 @@ export default function App() {
         });
       };
 
-      // 2) Reveal rolled number (800ms -> 1400ms, 600ms pause)
+      // 2) Reveal rolled number (800 -> 1400ms)
       animTimersRef.current.push(
         setTimeout(() => {
           if (spinIntervalRef.current) {
@@ -217,82 +238,82 @@ export default function App() {
             diceType: roll.diceType,
             values: roll.values || [roll.total],
             total: roll.total,
-            label: roll.label || '',
-            banner: null,
           });
         }, 800)
       );
 
-      // 3) Step-by-step hop animation (starts at 1400ms, 220ms per square)
-      const walkSteps = resolution.walkSteps || resolution.steps || [];
-      const specialJump = resolution.specialJump || null;
-      const walkStartMs = 1400;
+      // 3) Step-by-step walk segments (including chained Pato repeats!)
+      const segments =
+        Array.isArray(resolution.walkSegments) && resolution.walkSegments.length > 0
+          ? resolution.walkSegments
+          : (resolution.walkSteps || []).length > 0
+            ? [{ kind: 'walk', steps: resolution.walkSteps, message: null }]
+            : [];
+
       const stepMs = 220;
+      let cursorMs = 1400;
 
-      if (walkSteps.length > 0) {
+      if (segments.length > 0) {
         animTimersRef.current.push(
-          setTimeout(() => {
-            setRollOverlay(null);
-          }, walkStartMs)
+          setTimeout(() => setRollOverlay(null), cursorMs)
         );
+      }
 
-        walkSteps.forEach((sq, i) => {
+      for (const seg of segments) {
+        if (seg.kind === 'pato') {
+          const bannerAt = cursorMs;
+          animTimersRef.current.push(
+            setTimeout(() => {
+              sound.playOca();
+              showEventPopup('oca', seg.message, 1800);
+            }, bannerAt)
+          );
+          cursorMs += 580; // Pause briefly so players see the Pato repeat!
+        }
+
+        for (const sq of seg.steps || []) {
+          const at = cursorMs;
           animTimersRef.current.push(
             setTimeout(() => {
               hopSeqRef.current += 1;
               setHoppingPlayer({ id: playerId, seq: hopSeqRef.current });
               setDisplayPositions((prev) => ({ ...prev, [playerId]: sq }));
               sound.playStep();
-            }, walkStartMs + i * stepMs)
+            }, at)
           );
-        });
+          cursorMs += stepMs;
+        }
       }
 
-      const afterWalkMs = walkStartMs + walkSteps.length * stepMs + 140;
+      cursorMs += 160;
 
-      // 4) Special jump pause (500ms banner) + smooth glide (450ms)
+      // 4) Special jump (Laberinto / Muerte)
+      const specialJump = resolution.specialJump || null;
       if (specialJump) {
+        const atBanner = cursorMs;
         animTimersRef.current.push(
           setTimeout(() => {
-            if (specialJump.type === 'oca') sound.playOca();
-            else if (specialJump.type === 'puente' || specialJump.type === 'dados') sound.playBridge();
-            else if (specialJump.type === 'muerte') sound.playDeath();
+            if (specialJump.type === 'muerte') sound.playDeath();
             else sound.playBadSquare();
-
-            const fullMsg = (resolution.events || []).find((e) => e.type === specialJump.type)?.message || specialJump.message;
-            showEventPopup(specialJump.type, fullMsg, 1900);
-          }, afterWalkMs)
+            const fullMsg =
+              (resolution.events || []).find((e) => e.type === specialJump.type)?.message ||
+              specialJump.message;
+            showEventPopup(specialJump.type, fullMsg, 2000);
+          }, atBanner)
         );
-
         animTimersRef.current.push(
           setTimeout(() => {
             setIsSpecialJumpAnim(true);
             setDisplayPositions((prev) => ({ ...prev, [playerId]: specialJump.to }));
-          }, afterWalkMs + 500)
+          }, atBanner + 500)
         );
-
-        const doneMs = afterWalkMs + 500 + 480;
+        const doneMs = atBanner + 500 + 480;
         animTimersRef.current.push(setTimeout(finishAll, doneMs));
         animTimersRef.current.push(setTimeout(finishAll, doneMs + 900));
       } else {
-        // Check if there is a non-jump event banner (e.g. Shield, Posada, Pozo, Cárcel, Oca 59, Bounce)
-        const lastEv = (resolution.events || []).find((e) =>
-          ['shield_saved', 'posada', 'pozo', 'carcel', 'oca', 'bounce'].includes(e.type)
-        );
-        if (lastEv && walkSteps.length > 0) {
-          animTimersRef.current.push(
-            setTimeout(() => {
-              showEventPopup(lastEv.type, lastEv.message, 1900);
-            }, afterWalkMs)
-          );
-          const doneMs = afterWalkMs + 420;
-          animTimersRef.current.push(setTimeout(finishAll, doneMs));
-          animTimersRef.current.push(setTimeout(finishAll, doneMs + 900));
-        } else {
-          const doneMs = Math.max(walkStartMs + 300, afterWalkMs);
-          animTimersRef.current.push(setTimeout(finishAll, doneMs));
-          animTimersRef.current.push(setTimeout(finishAll, doneMs + 900));
-        }
+        const doneMs = Math.max(1700, cursorMs);
+        animTimersRef.current.push(setTimeout(finishAll, doneMs));
+        animTimersRef.current.push(setTimeout(finishAll, doneMs + 900));
       }
     };
 
@@ -333,12 +354,18 @@ export default function App() {
     setDarkMode((d) => !d);
   };
 
-  const handleToggleMute = () => {
-    const next = sound.toggleMute();
-    setMuted(next);
+  const handleToggleSfx = () => {
+    const next = sound.toggleSfx();
+    setSfxMuted(next);
+  };
+
+  const handleToggleMusic = () => {
+    const next = sound.toggleMusic();
+    setMusicMuted(next);
   };
 
   const handleCreateRoom = async (nickname) => {
+    sound.unlock();
     const res = await emitAck('room:create', { nickname });
     if (res?.ok && res.playerId) {
       sessionRef.current = { code: res.code, playerId: res.playerId };
@@ -347,6 +374,7 @@ export default function App() {
     return res;
   };
   const handleJoinRoom = async (code, nickname) => {
+    sound.unlock();
     const res = await emitAck('room:join', { code, nickname });
     if (res?.ok && res.playerId) {
       sessionRef.current = { code: res.code, playerId: res.playerId };
@@ -361,17 +389,27 @@ export default function App() {
     setRoom(null);
     setDisplayPositions({});
     setRollOverlay(null);
+    setEventPopup(null);
     setHoppingPlayer(null);
     setRollingSafe(false);
   };
 
-  const handleMinigameProgress = useCallback((score) => {
-    socket.emit('minigame:progress', { score });
+  const handleMinigameProgress = useCallback((payload) => {
+    socket.emit('minigame:progress', payload);
   }, []);
 
-  const handleMinigameSubmit = useCallback((score, meta = {}) => {
-    socket.emit('minigame:submit', { score, meta });
+  const handleMinigameSubmit = useCallback((payload) => {
+    socket.emit('minigame:submit', payload);
   }, []);
+
+  const audioProps = {
+    musicMuted,
+    onToggleMusic: handleToggleMusic,
+    sfxMuted,
+    onToggleSfx: handleToggleSfx,
+    muted: sfxMuted,
+    onToggleMute: handleToggleSfx,
+  };
 
   if (!room) {
     return (
@@ -381,8 +419,7 @@ export default function App() {
         onJoinRoom={handleJoinRoom}
         darkMode={darkMode}
         onToggleTheme={handleToggleTheme}
-        muted={muted}
-        onToggleMute={handleToggleMute}
+        {...audioProps}
       />
     );
   }
@@ -400,8 +437,7 @@ export default function App() {
         onLeave={handleLeave}
         darkMode={darkMode}
         onToggleTheme={handleToggleTheme}
-        muted={muted}
-        onToggleMute={handleToggleMute}
+        {...audioProps}
       />
     );
   }
@@ -415,8 +451,7 @@ export default function App() {
         onLeave={handleLeave}
         darkMode={darkMode}
         onToggleTheme={handleToggleTheme}
-        muted={muted}
-        onToggleMute={handleToggleMute}
+        {...audioProps}
       />
     );
   }
@@ -428,6 +463,7 @@ export default function App() {
         localPlayerId={localPlayerId}
         onProgress={handleMinigameProgress}
         onSubmit={handleMinigameSubmit}
+        {...audioProps}
       />
     );
   }
@@ -455,12 +491,11 @@ export default function App() {
       boardReady={boardReady}
       onRoll={(opts) => emitAck('game:roll', opts)}
       onUseItem={(opts) => emitAck('game:useItem', opts)}
-      onBuyItem={() => emitAck('game:buyItem')}
+      onBuyItem={(itemId) => emitAck('game:buyItem', { itemId })}
       onLeave={handleLeave}
       darkMode={darkMode}
       onToggleTheme={handleToggleTheme}
-      muted={muted}
-      onToggleMute={handleToggleMute}
+      {...audioProps}
     />
   );
 }

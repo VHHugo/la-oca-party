@@ -3,7 +3,7 @@ import { Rosette } from './svg/Rosette.jsx';
 import { CharacterAvatar } from './svg/CharacterAvatar.jsx';
 import { sound } from '../utils/sound.js';
 
-export function HomeScreen({ onCreateRoom, onJoinRoom, connected, darkMode, onToggleTheme, muted, onToggleMute }) {
+export function HomeScreen({ onCreateRoom, onJoinRoom, connected, darkMode, onToggleTheme, musicMuted, onToggleMusic, sfxMuted, onToggleSfx }) {
   const [nickname, setNickname] = useState(() => {
     try {
       return localStorage.getItem('la_oca_nick') || '';
@@ -82,20 +82,29 @@ export function HomeScreen({ onCreateRoom, onJoinRoom, connected, darkMode, onTo
           {connected ? 'EN LÍNEA' : 'CONECTANDO'}
         </span>
 
-        <div className="flex gap-2">
+        <div className="flex gap-1.5">
           <button
             type="button"
-            onClick={onToggleMute}
-            className="board-btn px-2.5 py-1.5 rounded-lg font-mono text-xs font-bold"
+            onClick={onToggleMusic}
+            className="board-btn px-2 py-1.5 rounded-lg font-mono text-xs font-bold"
             style={{ backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
-            aria-label="Silenciar sonido"
+            aria-label="Música"
           >
-            {muted ? '🔇' : '🔊'}
+            {musicMuted ? '🔇' : '🎵'}
+          </button>
+          <button
+            type="button"
+            onClick={onToggleSfx}
+            className="board-btn px-2 py-1.5 rounded-lg font-mono text-xs font-bold"
+            style={{ backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
+            aria-label="Efectos"
+          >
+            {sfxMuted ? '🔕' : '🔊'}
           </button>
           <button
             type="button"
             onClick={onToggleTheme}
-            className="board-btn px-2.5 py-1.5 rounded-lg font-mono text-xs font-bold"
+            className="board-btn px-2 py-1.5 rounded-lg font-mono text-xs font-bold"
             style={{ backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
             aria-label="Cambiar tema"
           >

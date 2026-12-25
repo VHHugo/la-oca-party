@@ -2,17 +2,9 @@ export const BOARD_SIZE = 63;
 
 export const OCAS = [5, 9, 14, 18, 23, 27, 32, 36, 41, 45, 50, 54, 59];
 
-export const PUENTES = {
-  6: 12,
-  12: 6,
-};
+export const DADOS_SQUARES = [26, 53];
 
-export const DADOS = {
-  26: 53,
-  53: 26,
-};
-
-export const POSADA = 19;
+export const VENTA = 19;
 export const POZO = 31;
 export const LABERINTO = 42;
 export const LABERINTO_TARGET = 39;
@@ -20,7 +12,6 @@ export const CARCEL = 52;
 export const MUERTE = 58;
 
 export const MAX_ITEMS = 3;
-export const ITEM_SHOP_COST = 8;
 
 export const CHARACTERS = [
   {
@@ -108,9 +99,18 @@ export const CHARACTERS = [
 export const CHARACTER_MAP = Object.fromEntries(CHARACTERS.map((c) => [c.id, c]));
 
 export const ITEMS = {
+  trampa: {
+    id: 'trampa',
+    name: 'Trampa',
+    cost: 5,
+    shortDesc: 'Líder −3 casillas',
+    passive: false,
+    color: '#C84B31',
+  },
   escudo: {
     id: 'escudo',
     name: 'Escudo',
+    cost: 6,
     shortDesc: 'Evita Muerte, Cárcel o Pozo',
     passive: true,
     color: '#2A9D8F',
@@ -118,6 +118,7 @@ export const ITEMS = {
   dado_doble: {
     id: 'dado_doble',
     name: 'Dado Doble',
+    cost: 7,
     shortDesc: 'Tira 2 dados',
     passive: false,
     color: '#E9B44C',
@@ -125,16 +126,10 @@ export const ITEMS = {
   dado_trucado: {
     id: 'dado_trucado',
     name: 'Dado Trucado',
+    cost: 9,
     shortDesc: 'Elige 1–6',
     passive: false,
     color: '#2D6A4F',
-  },
-  trampa: {
-    id: 'trampa',
-    name: 'Trampa',
-    shortDesc: 'Líder −3 casillas',
-    passive: false,
-    color: '#C84B31',
   },
 };
 
@@ -142,9 +137,8 @@ export function getSquareType(num) {
   if (num === BOARD_SIZE) return 'meta';
   if (num === 1) return 'salida';
   if (OCAS.includes(num)) return 'oca';
-  if (PUENTES[num] !== undefined) return 'puente';
-  if (DADOS[num] !== undefined) return 'dados';
-  if (num === POSADA) return 'posada';
+  if (DADOS_SQUARES.includes(num)) return 'dados';
+  if (num === VENTA) return 'venta';
   if (num === POZO) return 'pozo';
   if (num === LABERINTO) return 'laberinto';
   if (num === CARCEL) return 'carcel';
@@ -155,10 +149,9 @@ export function getSquareType(num) {
 export const SQUARE_LABELS = {
   salida: 'SALIDA',
   meta: 'META',
-  oca: 'OCA',
-  puente: 'PUENTE',
+  oca: 'PATO',
   dados: 'DADOS',
-  posada: 'POSADA',
+  venta: 'LA VENTA',
   pozo: 'POZO',
   laberinto: 'LAB.',
   carcel: 'CÁRCEL',

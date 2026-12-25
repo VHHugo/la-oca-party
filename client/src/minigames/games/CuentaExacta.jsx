@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { sound } from '../../utils/sound.js';
 
 const ICONS = {
@@ -10,7 +10,7 @@ const ICONS = {
 
 /**
  * 10. Cuenta Exacta (Cálculo rápido)
- * Icons drift on screen for a few seconds; then enter exact Oca count!
+ * Reports exact diff + points clearly.
  */
 export function CuentaExacta({ minigameState, onSubmit }) {
   const sprites = minigameState.payload?.sprites || [];
@@ -20,6 +20,20 @@ export function CuentaExacta({ minigameState, onSubmit }) {
   const [phase, setPhase] = useState('count'); // count | answer | done
   const [guess, setGuess] = useState(0);
   const [tick, setTick] = useState(0);
+  const guessRef = useRef(0);
+  const submittedRef = useRef(false);
+
+  const sendFinal = (val) => {
+    if (submittedRef.current) return;
+    submittedRef.current = true;
+    const diff = Math.abs(val - ocaCount);
+    const score = Math.max(0, 100 - diff * 25);
+    onSubmit({
+      score,
+      metricText: diff === 0 ? `¡Exacto! (${val})` : `Dijo ${val} / eran ${ocaCount}`,
+      progress: score / 100,
+    });
+  };
 
   useEffect(() => {
     const int = setInterval(() => setTick((t) => t + 1), 120);
@@ -27,20 +41,31 @@ export function CuentaExacta({ minigameState, onSubmit }) {
       setPhase('answer');
       sound.playCountdownTick();
     }, showMs);
+
+    const msLeft = minigameState.endsAt ? Math.max(800, minigameState.endsAt - Date.now() - 250) : 17000;
+    const endTimer = setTimeout(() => sendFinal(guessRef.current), msLeft);
+
     return () => {
       clearInterval(int);
       clearTimeout(timer);
+      clearTimeout(endTimer);
     };
   }, [showMs]);
+
+  const changeGuess = (delta) => {
+    const next = Math.max(0, Math.min(30, guess + delta));
+    guessRef.current = next;
+    setGuess(next);
+    sound.playClick();
+  };
 
   const handleConfirm = () => {
     if (phase === 'done') return;
     const diff = Math.abs(guess - ocaCount);
-    const score = Math.max(0, 100 - diff * 25);
     setPhase('done');
     if (diff === 0) sound.playWinFanfare();
     else sound.playSuccess();
-    onSubmit(score, { guess, answer: ocaCount });
+    sendFinal(guess);
   };
 
   if (phase === 'count') {
@@ -83,10 +108,7 @@ export function CuentaExacta({ minigameState, onSubmit }) {
         <button
           type="button"
           disabled={phase === 'done'}
-          onClick={() => {
-            sound.playClick();
-            setGuess((g) => Math.max(0, g - 1));
-          }}
+          onClick={() => changeGuess(-1)}
           className="board-btn w-16 h-16 rounded-2xl font-poster text-3xl"
           style={{ backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
         >
@@ -101,10 +123,7 @@ export function CuentaExacta({ minigameState, onSubmit }) {
         <button
           type="button"
           disabled={phase === 'done'}
-          onClick={() => {
-            sound.playClick();
-            setGuess((g) => Math.min(30, g + 1));
-          }}
+          onClick={() => changeGuess(1)}
           className="board-btn w-16 h-16 rounded-2xl font-poster text-3xl"
           style={{ backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
         >

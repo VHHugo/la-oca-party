@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { BoardSVG } from './BoardSVG.jsx';
 import { EventBanner } from './EventBanner.jsx';
 import { CharacterAvatar } from './svg/CharacterAvatar.jsx';
-import { CHARACTER_MAP, ITEM_SHOP_COST, ITEMS, MAX_ITEMS } from '../utils/constants.js';
+import { CHARACTER_MAP, ITEMS, MAX_ITEMS } from '../utils/constants.js';
 import { sound } from '../utils/sound.js';
 
 function DieFace({ values, rolling }) {
@@ -38,11 +38,14 @@ export function GameScreen({
   onLeave,
   darkMode,
   onToggleTheme,
-  muted,
-  onToggleMute,
+  musicMuted,
+  onToggleMusic,
+  sfxMuted,
+  onToggleSfx,
 }) {
   const [selectedDiceType, setSelectedDiceType] = useState('normal');
   const [showTrickPicker, setShowTrickPicker] = useState(false);
+  const [showShop, setShowShop] = useState(false);
   const [toast, setToast] = useState('');
 
   const localPlayer = room.players.find((p) => p.id === localPlayerId);
@@ -80,6 +83,11 @@ export function GameScreen({
       setToast('El Escudo es automático: te protege de Muerte, Cárcel y Pozo.');
       return;
     }
+    if (room.itemUsedThisTurn) {
+      sound.playError();
+      setToast('Solo puedes usar máximo 1 comodín por turno.');
+      return;
+    }
     if (itemId === 'dado_trucado') {
       sound.playClick();
       setShowTrickPicker(true);
@@ -106,22 +114,22 @@ export function GameScreen({
     }
   };
 
-  const handleBuy = async () => {
+  const handleBuySpecific = async (itemId) => {
     if (!isMyTurn) return;
-    const res = await onBuyItem();
+    const res = await onBuyItem(itemId);
     if (!res?.ok) {
       sound.playError();
-      setToast(res?.error || 'No puedes comprar ahora.');
+      setToast(res?.error || 'No puedes comprar ese comodín.');
     } else {
       sound.playCoin();
+      setShowShop(false);
     }
   };
 
-  const canBuy =
+  const canOpenShop =
     isMyTurn &&
     room.mode === 'party' &&
     localPlayer &&
-    localPlayer.coins >= ITEM_SHOP_COST &&
     localPlayer.items.length < MAX_ITEMS;
 
   return (
@@ -154,20 +162,31 @@ export function GameScreen({
           </span>
         </div>
 
-        <div className="flex gap-1.5">
+        <div className="flex gap-1">
           <button
             type="button"
-            onClick={onToggleMute}
+            onClick={onToggleMusic}
             className="board-btn px-2 py-1 rounded-lg text-xs"
             style={{ backgroundColor: 'var(--surface)' }}
+            aria-label="Música"
           >
-            {muted ? '🔇' : '🔊'}
+            {musicMuted ? '🔇' : '🎵'}
+          </button>
+          <button
+            type="button"
+            onClick={onToggleSfx}
+            className="board-btn px-2 py-1 rounded-lg text-xs"
+            style={{ backgroundColor: 'var(--surface)' }}
+            aria-label="Efectos"
+          >
+            {sfxMuted ? '🔕' : '🔊'}
           </button>
           <button
             type="button"
             onClick={onToggleTheme}
             className="board-btn px-2 py-1 rounded-lg text-xs"
             style={{ backgroundColor: 'var(--surface)' }}
+            aria-label="Tema"
           >
             {darkMode ? '☀️' : '🌙'}
           </button>
@@ -180,10 +199,10 @@ export function GameScreen({
           const isTurn = p.id === room.activePlayerId;
           const statusFlag = p.trappedInWell
             ? 'POZO'
-            : p.jailTurnsLeft > 0
+            : p.trappedInJail || p.jailTurnsLeft > 0
               ? 'CÁRCEL'
               : p.skipTurns > 0
-                ? 'POSADA'
+                ? 'LA VENTA'
                 : null;
           return (
             <div
@@ -367,14 +386,22 @@ export function GameScreen({
 
               <button
                 type="button"
-                disabled={!canBuy}
-                onClick={handleBuy}
-                className="board-btn px-2 py-1 rounded-lg font-mono text-[10px] font-bold shrink-0"
+                disabled={!canOpenShop}
+                onClick={() => {
+                  sound.playClick();
+                  setShowShop(true);
+                }}
+                className="board-btn px-2.5 py-1 rounded-lg font-mono text-[10px] font-bold shrink-0"
                 style={{ backgroundColor: '#E9B44C', color: '#1A1917' }}
               >
-                +COMODÍN ({ITEM_SHOP_COST}🪙)
+                🛒 TIENDA ({localPlayer.coins}🪙)
               </button>
             </div>
+            {isMyTurn && room.itemUsedThisTurn && (
+              <div className="font-mono text-[9px] font-bold text-[#C84B31]">
+                Ya usaste 1 comodín este turno (máximo 1 por turno).
+              </div>
+            )}
           </div>
         )}
 
@@ -428,6 +455,63 @@ export function GameScreen({
               style={{ backgroundColor: 'var(--surface-2)', color: 'var(--ink)' }}
             >
               CANCELAR
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Tienda de Comodines Modal */}
+      {showShop && localPlayer && (
+        <div className="fixed inset-0 bg-black/55 flex items-center justify-center p-4 z-50">
+          <div className="board-card rounded-2xl p-4 w-full max-w-xs animate-pop">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="font-poster text-lg">🛒 TIENDA</h3>
+              <span
+                className="hard-badge px-2 py-0.5 rounded font-mono text-xs font-bold"
+                style={{ backgroundColor: '#E9B44C', color: '#1A1917' }}
+              >
+                {localPlayer.coins}🪙
+              </span>
+            </div>
+            <div className="flex flex-col gap-2">
+              {Object.values(ITEMS).map((item) => {
+                const alreadyShield = item.id === 'escudo' && localPlayer.items.includes('escudo');
+                const canAfford = localPlayer.coins >= item.cost && !alreadyShield;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={!canAfford}
+                    onClick={() => handleBuySpecific(item.id)}
+                    className="board-btn rounded-xl px-3 py-2 flex items-center justify-between text-left"
+                    style={{
+                      backgroundColor: item.color,
+                      color: item.id === 'dado_doble' ? '#1A1917' : '#FFFDF7',
+                    }}
+                  >
+                    <div>
+                      <div className="font-poster text-sm leading-none">{item.name}</div>
+                      <div className="text-[10px] font-bold opacity-90 mt-0.5">
+                        {alreadyShield ? 'Ya llevas Escudo' : item.shortDesc}
+                      </div>
+                    </div>
+                    <span
+                      className="font-mono text-xs font-bold px-2 py-1 rounded border-2 border-[#1A1917]"
+                      style={{ backgroundColor: '#FFFDF7', color: '#1A1917' }}
+                    >
+                      {item.cost}🪙
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowShop(false)}
+              className="board-btn w-full mt-3 py-2 rounded-xl font-mono text-xs font-bold"
+              style={{ backgroundColor: 'var(--surface-2)', color: 'var(--ink)' }}
+            >
+              CERRAR
             </button>
           </div>
         </div>

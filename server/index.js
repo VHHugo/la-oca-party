@@ -78,7 +78,7 @@ io.on('connection', (socket) => {
   safeHandle('game:boardReady', () => rooms.handleBoardReady(socket));
   safeHandle('game:roll', (payload) => rooms.handleRoll(socket, payload));
   safeHandle('game:useItem', (payload) => rooms.useItem(socket, payload));
-  safeHandle('game:buyItem', () => rooms.buyItem(socket));
+  safeHandle('game:buyItem', (payload) => rooms.buyItem(socket, payload));
 
   // Optional deterministic test hooks (strictly disabled unless ALLOW_TEST_HOOKS=1)
   if (process.env.ALLOW_TEST_HOOKS === '1') {
@@ -104,9 +104,13 @@ io.on('connection', (socket) => {
           if (Array.isArray(patch.items)) p.items = [...patch.items];
           if (typeof patch.skipTurns === 'number') p.skipTurns = patch.skipTurns;
           if (typeof patch.trappedInWell === 'boolean') p.trappedInWell = patch.trappedInWell;
+          if (typeof patch.trappedInJail === 'boolean') p.trappedInJail = patch.trappedInJail;
           if (typeof patch.wellTurnsLeft === 'number') p.wellTurnsLeft = patch.wellTurnsLeft;
           if (typeof patch.jailTurnsLeft === 'number') p.jailTurnsLeft = patch.jailTurnsLeft;
         }
+      }
+      if (typeof payload.itemUsedThisTurn === 'boolean') {
+        room.itemUsedThisTurn = payload.itemUsedThisTurn;
       }
       rooms.emitRoomState(room);
       return { ok: true };
